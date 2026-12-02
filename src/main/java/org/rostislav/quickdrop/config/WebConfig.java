@@ -65,7 +65,7 @@ public class WebConfig implements WebMvcConfigurer {
 
         registry.addInterceptor(adminPasswordInterceptor)
                 .addPathPatterns("/admin/**")
-                .excludePathPatterns("/admin/password", "/admin/setup");
+                .excludePathPatterns("/admin/password", "/admin/setup", "/admin/logout");
 
         // /file/history/* is deliberately excluded from BOTH interceptors below: it's gated
         // by FileViewController#viewFileHistory's own "file session OR admin session" check
@@ -80,7 +80,7 @@ public class WebConfig implements WebMvcConfigurer {
 
         registry.addInterceptor(rateLimitInterceptor)
                 .addPathPatterns("/file/password", "/admin/password", "/share/**",
-                        "/api/file/download/**", "/api/link", "/s/**");
+                        "/api/file/download/**", "/api/link", "/api/link/*/qr.svg", "/api/link/*/qr.png", "/s/**");
     }
 
     /**

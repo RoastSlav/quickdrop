@@ -127,6 +127,79 @@ class RateLimitInterceptorTest {
         }
     }
 
+    @Test
+    void percentEncodedPaths_shareBucketWithPlainPaths() throws Exception {
+        String remoteAddr = "10.0.0.9";
+        for (int i = 1; i <= 10; i++) {
+            assertTrue(interceptor.preHandle(requestFor("/admin/password", remoteAddr), new MockHttpServletResponse(), new Object()));
+        }
+
+        MockHttpServletResponse encodedP = new MockHttpServletResponse();
+        assertFalse(interceptor.preHandle(requestFor("/admin/%70assword", remoteAddr), encodedP, new Object()));
+        assertEquals(429, encodedP.getStatus());
+
+        MockHttpServletResponse encodedA = new MockHttpServletResponse();
+        assertFalse(interceptor.preHandle(requestFor("/%61dmin/password", remoteAddr), encodedA, new Object()));
+        assertEquals(429, encodedA.getStatus());
+    }
+
+    @Test
+    void bestMatchingPatternAttribute_classifiesEncodedRawUri() throws Exception {
+        String remoteAddr = "10.0.0.10";
+        for (int i = 1; i <= 10; i++) {
+            assertTrue(interceptor.preHandle(requestFor("/file/password", remoteAddr), new MockHttpServletResponse(), new Object()));
+        }
+
+        MockHttpServletRequest encoded = requestFor("/file/%70assword", remoteAddr);
+        encoded.setAttribute(org.springframework.web.servlet.HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, "/file/password");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        assertFalse(interceptor.preHandle(encoded, response, new Object()));
+        assertEquals(429, response.getStatus());
+    }
+
+    @Test
+    void getRequestsOnPasswordForms_doNotConsumeLoginBudget() throws Exception {
+        String remoteAddr = "10.0.0.11";
+        for (int i = 0; i < 15; i++) {
+            MockHttpServletRequest getReq = new MockHttpServletRequest("GET", "/admin/password");
+            getReq.setRequestURI("/admin/password");
+            getReq.setRemoteAddr(remoteAddr);
+            assertTrue(interceptor.preHandle(getReq, new MockHttpServletResponse(), new Object()));
+        }
+        // Full 10 POST attempts remain available after GET form loads.
+        for (int i = 1; i <= 10; i++) {
+            assertTrue(interceptor.preHandle(requestFor("/admin/password", remoteAddr), new MockHttpServletResponse(), new Object()));
+        }
+        MockHttpServletResponse eleventh = new MockHttpServletResponse();
+        assertFalse(interceptor.preHandle(requestFor("/admin/password", remoteAddr), eleventh, new Object()));
+        assertEquals(429, eleventh.getStatus());
+    }
+
+    @Test
+    void shortLinkQrEndpoints_shareShortlinkResolveBucket() throws Exception {
+        String remoteAddr = "10.0.0.12";
+        for (int i = 1; i <= 10; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("GET", "/s/code" + i);
+            req.setRequestURI("/s/code" + i);
+            req.setRemoteAddr(remoteAddr);
+            assertTrue(interceptor.preHandle(req, new MockHttpServletResponse(), new Object()));
+        }
+
+        MockHttpServletRequest qrSvg = new MockHttpServletRequest("GET", "/api/link/code11/qr.svg");
+        qrSvg.setRequestURI("/api/link/code11/qr.svg");
+        qrSvg.setRemoteAddr(remoteAddr);
+        MockHttpServletResponse svgResp = new MockHttpServletResponse();
+        assertFalse(interceptor.preHandle(qrSvg, svgResp, new Object()));
+        assertEquals(429, svgResp.getStatus());
+
+        MockHttpServletRequest qrPng = new MockHttpServletRequest("GET", "/api/%6cink/code12/qr.png");
+        qrPng.setRequestURI("/api/%6cink/code12/qr.png");
+        qrPng.setRemoteAddr(remoteAddr);
+        MockHttpServletResponse pngResp = new MockHttpServletResponse();
+        assertFalse(interceptor.preHandle(qrPng, pngResp, new Object()));
+        assertEquals(429, pngResp.getStatus());
+    }
+
     /**
      * Backdates the internal {@code windowStart} via reflection instead of a real
      * {@code Thread.sleep(60000)}.

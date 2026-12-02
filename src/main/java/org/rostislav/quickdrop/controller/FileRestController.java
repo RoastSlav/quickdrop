@@ -172,9 +172,9 @@ public class FileRestController {
             boolean allowHideFromList = !applicationSettingsService.isHideFromListAdminOnly() || adminSession;
             boolean hiddenValue = allowHideFromList && Boolean.TRUE.equals(hidden);
 
-            String forwardedFor = request.getHeader("X-Forwarded-For");
-            String uploaderIp = forwardedFor != null && !forwardedFor.isBlank() ? forwardedFor.split(",")[0].trim() : request.getRemoteAddr();
-            String uploaderUserAgent = request.getHeader("User-Agent");
+            var requesterInfo = FileUtils.getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
+            String uploaderIp = requesterInfo.ipAddress();
+            String uploaderUserAgent = requesterInfo.userAgent();
 
             String effectivePassword = uploadPasswordEnabled ? password : null;
 

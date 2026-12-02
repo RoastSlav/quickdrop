@@ -19,15 +19,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
 /**
  * Shared download/parse/hash/match machinery for a text-based threat-intelligence feed
- * ({@link PhishingArmyProvider}, {@link UrlhausProvider}). Google Safe Browsing has no feed
- * of its own ({@link SafeBrowsingProvider} queries an API live per lookup instead) so it does
- * not extend this class.
+ * ({@link PhishingArmyProvider}, {@link UrlhausProvider}, {@link NetApiProvider}). Google Safe
+ * Browsing has no feed of its own ({@link SafeBrowsingProvider} queries an API live per lookup
+ * instead) so it does not extend this class.
  *
  * <p><strong>Two-tier matching.</strong> Feed entries are stored as a sorted {@code long[]} of
  * {@link Fnv1aHash} values rather than a {@code Set<String>} — at Phishing Army's scale
@@ -53,6 +54,7 @@ import java.util.Map;
 public abstract class AbstractHashFeedProvider {
     private static final Logger logger = LoggerFactory.getLogger(AbstractHashFeedProvider.class);
     private static final long MAX_FEED_BYTES = 50L * 1024 * 1024;
+    private static final int MAX_SUFFIX_PROBES = 6;
 
     private final RestTemplate restTemplate;
     private final Path rawFeedFile;
@@ -106,6 +108,30 @@ public abstract class AbstractHashFeedProvider {
 
     protected boolean tier1Contains(long hash) {
         return Arrays.binarySearch(sortedHashes, hash) >= 0;
+    }
+
+    /**
+     * Walks a lowercase hostname from most-specific to its parent domains (bounded at
+     * {@value #MAX_SUFFIX_PROBES} probes), stopping before a bare TLD like {@code "com"}.
+     * Shared by domain-blocklist providers ({@link PhishingArmyProvider}, {@link NetApiProvider}).
+     */
+    protected static List<String> suffixCandidates(String host) {
+        List<String> candidates = new ArrayList<>();
+        String current = host;
+        while (candidates.size() < MAX_SUFFIX_PROBES) {
+            candidates.add(current);
+            int dot = current.indexOf('.');
+            if (dot < 0) {
+                break;
+            }
+            String rest = current.substring(dot + 1);
+            if (!rest.contains(".")) {
+                // rest is a bare TLD (e.g. "com") -- never probe that on its own.
+                break;
+            }
+            current = rest;
+        }
+        return candidates;
     }
 
     /**

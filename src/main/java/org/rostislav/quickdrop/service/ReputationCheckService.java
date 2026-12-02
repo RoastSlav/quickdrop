@@ -16,7 +16,7 @@ import java.util.Optional;
  *
  * <p>Providers are collected via {@code List<ReputationProvider>} constructor injection —
  * every {@code @Service} implementing the interface is picked up automatically, the same
- * pattern {@code DelegatingStorageService} uses for storage backends. Adding a fourth
+ * pattern {@code DelegatingStorageService} uses for storage backends. Adding a new
  * provider later means writing the class and nothing else here.
  *
  * <p><strong>Fail-open by default.</strong> A provider that can't complete a check (feed not

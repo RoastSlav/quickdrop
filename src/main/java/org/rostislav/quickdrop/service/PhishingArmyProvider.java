@@ -8,8 +8,6 @@ import org.springframework.stereotype.Service;
 
 import java.net.URI;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 
 /**
@@ -28,7 +26,6 @@ public class PhishingArmyProvider extends AbstractHashFeedProvider implements Re
     // The feed regenerates every 6h per phishing.army's own documentation -- polling more
     // often than that would only ever re-fetch the same content.
     private static final long MIN_SYNC_INTERVAL_MILLIS = 6L * 60 * 60 * 1000;
-    private static final int MAX_SUFFIX_PROBES = 6;
 
     private final ApplicationSettingsService applicationSettingsService;
 
@@ -87,24 +84,5 @@ public class PhishingArmyProvider extends AbstractHashFeedProvider implements Re
             }
         }
         return false;
-    }
-
-    static List<String> suffixCandidates(String host) {
-        List<String> candidates = new ArrayList<>();
-        String current = host;
-        while (candidates.size() < MAX_SUFFIX_PROBES) {
-            candidates.add(current);
-            int dot = current.indexOf('.');
-            if (dot < 0) {
-                break;
-            }
-            String rest = current.substring(dot + 1);
-            if (!rest.contains(".")) {
-                // rest is a bare TLD (e.g. "com") -- never probe that on its own.
-                break;
-            }
-            current = rest;
-        }
-        return candidates;
     }
 }

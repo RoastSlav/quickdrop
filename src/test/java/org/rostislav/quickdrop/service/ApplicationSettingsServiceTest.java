@@ -11,12 +11,16 @@ import org.rostislav.quickdrop.storage.StorageBackend;
 import org.rostislav.quickdrop.support.QuickdropIntegrationTest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.CacheManager;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.bcrypt.BCrypt;
 
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * Tests the singleton settings-row invariant, the {@code updateApplicationSettings}
@@ -372,6 +376,8 @@ class ApplicationSettingsServiceTest extends QuickdropIntegrationTest {
         ApplicationSettingsEntity entity = applicationSettingsRepository.findById(1L).orElseThrow();
         entity.setReputationPhishingArmyEnabled(false);
         entity.setPhishingArmyTermsAcceptedAt(null);
+        entity.setReputationNetApiEnabled(false);
+        entity.setNetApiTermsAcceptedAt(null);
         applicationSettingsRepository.save(entity);
         var cache = cacheManager.getCache("applicationSettings");
         if (cache != null) {
@@ -408,6 +414,44 @@ class ApplicationSettingsServiceTest extends QuickdropIntegrationTest {
 
         assertFalse(applicationSettingsService.isReputationPhishingArmyEnabled(),
                 "enabling via the general settings save must be ignored without a prior acceptReputationProviderTerms call");
+    }
+
+    @Test
+    void settingsSaveCannotEnableNetApiWithoutPriorAcceptance() {
+        ApplicationSettingsViewModel vm = new ApplicationSettingsViewModel(applicationSettingsService.getApplicationSettings());
+        vm.setReputationNetApiEnabled(true);
+
+        applicationSettingsService.updateApplicationSettings(vm, null, null, false);
+
+        assertFalse(applicationSettingsService.isReputationNetApiEnabled());
+    }
+
+    @Test
+    void acceptReputationProviderTermsEnablesNetApiAndDisablingClearsTimestamp() {
+        // Uses a mocked publisher against the real repository so we verify real SQLite/Flyway
+        // persistence and SettingsChangedEvent publication without triggering ReputationSyncService's
+        // background live download from netapi.com.
+        ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
+        ApplicationSettingsService isolated = new ApplicationSettingsService(applicationSettingsRepository, publisher);
+        try {
+            assertTrue(isolated.acceptReputationProviderTerms("netapi"));
+            verify(publisher).publishEvent(any(SettingsChangedEvent.class));
+
+            ApplicationSettingsEntity accepted = applicationSettingsRepository.findById(1L).orElseThrow();
+            assertTrue(accepted.isReputationNetApiEnabled());
+            assertNotNull(accepted.getNetApiTermsAcceptedAt());
+
+            ApplicationSettingsViewModel vm = new ApplicationSettingsViewModel(accepted);
+            vm.setReputationNetApiEnabled(false);
+            isolated.updateApplicationSettings(vm, null, null, false);
+
+            ApplicationSettingsEntity disabled = applicationSettingsRepository.findById(1L).orElseThrow();
+            assertFalse(disabled.isReputationNetApiEnabled());
+            assertNull(disabled.getNetApiTermsAcceptedAt(),
+                    "disabling must clear the acceptance timestamp so re-enabling later re-prompts for the licence");
+        } finally {
+            resetReputationState();
+        }
     }
 
     @Test

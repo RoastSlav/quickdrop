@@ -40,7 +40,7 @@ public class UrlSafetyValidator {
 
         InetAddress[] addresses;
         try {
-            addresses = InetAddress.getAllByName(host);
+            addresses = resolveHost(host);
         } catch (UnknownHostException e) {
             return Optional.of("That address couldn't be resolved.");
         }
@@ -61,10 +61,15 @@ public class UrlSafetyValidator {
      */
     public boolean resolvesToOnlyPublicAddresses(String host) {
         try {
-            return !anyPrivateOrReserved(InetAddress.getAllByName(host));
+            return !anyPrivateOrReserved(resolveHost(host));
         } catch (UnknownHostException e) {
             return false;
         }
+    }
+
+    /** Overridable hook for resolving a hostname; defaults to system DNS. */
+    protected InetAddress[] resolveHost(String host) throws UnknownHostException {
+        return InetAddress.getAllByName(host);
     }
 
     private boolean anyPrivateOrReserved(InetAddress[] addresses) {

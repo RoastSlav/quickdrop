@@ -26,6 +26,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory;
 import org.springframework.boot.web.server.WebServerFactoryCustomizer;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.*;
 import org.springframework.security.web.header.writers.ContentSecurityPolicyHeaderWriter;
 import org.springframework.security.web.header.writers.DelegatingRequestMatcherHeaderWriter;
@@ -162,7 +163,9 @@ public class SecurityConfig {
         // calls getToken()); our chunked responses can commit before Thymeleaf gets to it
         // deep in the page, so the cookie silently never gets set and CSRF validation then
         // 403s every state-changing request. Force eager resolution up front instead.
-        .addFilterAfter(new CsrfCookieFilter(), CsrfFilter.class);
+        .addFilterAfter(new CsrfCookieFilter(), CsrfFilter.class)
+        .addFilterBefore(new AppPasswordRateLimitFilter(applicationSettingsService, PASSWORD_LOGIN_PATH),
+                UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
     }

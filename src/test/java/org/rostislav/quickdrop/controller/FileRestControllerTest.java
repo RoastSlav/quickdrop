@@ -618,4 +618,64 @@ class FileRestControllerTest extends ControllerTestSupport {
                 .andExpect(status().isFound())
                 .andExpect(redirectedUrl("/share/" + token.code));
     }
+
+    @Test
+    @DirtiesContext
+    void uploadChunk_trustedProxyDisabled_ignoresSpoofedXForwardedFor() throws Exception {
+        ensureAdminPasswordSet();
+        updateSettings(s -> s.setTrustedProxyEnabled(false));
+
+        String uploadId = java.util.UUID.randomUUID().toString();
+        MockMultipartFile part = new MockMultipartFile("file", "xff-untrusted.txt", "text/plain", "hello".getBytes());
+        mockMvc.perform(multipart("/api/file/upload-chunk").file(part).with(csrf())
+                        .header("X-Forwarded-For", "8.8.8.8")
+                        .with(req -> {
+                            req.setRemoteAddr("127.0.0.1");
+                            return req;
+                        })
+                        .param("fileName", "xff-untrusted.txt")
+                        .param("chunkNumber", "0")
+                        .param("totalChunks", "1")
+                        .param("fileSize", "5")
+                        .param("uploadId", uploadId))
+                .andExpect(status().isAccepted());
+
+        AsyncFileMergeService.UploadProgress progress = waitForUploadCompletion(uploadId);
+        assertEquals("complete", progress.status());
+
+        var logs = activityLogRepository.findByFileUuidOrderByEventDateDesc(progress.uuid());
+        assertEquals(1, logs.size());
+        assertEquals("127.0.0.1", logs.getFirst().getIpAddress(),
+                "X-Forwarded-For must be ignored when trustedProxyEnabled is false");
+    }
+
+    @Test
+    @DirtiesContext
+    void uploadChunk_trustedProxyEnabled_honorsXForwardedFor() throws Exception {
+        ensureAdminPasswordSet();
+        updateSettings(s -> s.setTrustedProxyEnabled(true));
+
+        String uploadId = java.util.UUID.randomUUID().toString();
+        MockMultipartFile part = new MockMultipartFile("file", "xff-trusted.txt", "text/plain", "hello".getBytes());
+        mockMvc.perform(multipart("/api/file/upload-chunk").file(part).with(csrf())
+                        .header("X-Forwarded-For", "203.0.113.9, 10.0.0.1")
+                        .with(req -> {
+                            req.setRemoteAddr("127.0.0.1");
+                            return req;
+                        })
+                        .param("fileName", "xff-trusted.txt")
+                        .param("chunkNumber", "0")
+                        .param("totalChunks", "1")
+                        .param("fileSize", "5")
+                        .param("uploadId", uploadId))
+                .andExpect(status().isAccepted());
+
+        AsyncFileMergeService.UploadProgress progress = waitForUploadCompletion(uploadId);
+        assertEquals("complete", progress.status());
+
+        var logs = activityLogRepository.findByFileUuidOrderByEventDateDesc(progress.uuid());
+        assertEquals(1, logs.size());
+        assertEquals("203.0.113.9", logs.getFirst().getIpAddress(),
+                "first X-Forwarded-For hop should be recorded when trustedProxyEnabled is true");
+    }
 }

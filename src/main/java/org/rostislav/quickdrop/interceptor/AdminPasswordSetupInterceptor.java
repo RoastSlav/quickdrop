@@ -24,13 +24,13 @@ public class AdminPasswordSetupInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
-        String requestURI = request.getRequestURI();
+        String path = InterceptorPathUtils.resolveDecodedPath(request);
         if (!applicationSettingsService.isAdminPasswordSet()
-                && !requestURI.startsWith("/admin/setup")
-                && !requestURI.startsWith("/static/")
-                && !requestURI.startsWith("/css/")
-                && !requestURI.startsWith("/js/")
-                && !requestURI.startsWith("/images/")) {
+                && !path.startsWith("/admin/setup")
+                && !path.startsWith("/static/")
+                && !path.startsWith("/css/")
+                && !path.startsWith("/js/")
+                && !path.startsWith("/images/")) {
             response.sendRedirect("/admin/setup");
             return false;
         }

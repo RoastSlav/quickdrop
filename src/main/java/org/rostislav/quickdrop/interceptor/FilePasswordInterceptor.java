@@ -38,7 +38,8 @@ public class FilePasswordInterceptor implements HandlerInterceptor {
         Map<String, String> pathVariables = (Map<String, String>) request.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE);
 
         // Shared file downloads use a token rather than a password session
-        if ("GET".equalsIgnoreCase(request.getMethod()) && request.getRequestURI().startsWith("/file/share/")) {
+        if ("GET".equalsIgnoreCase(request.getMethod())
+                && InterceptorPathUtils.resolveDecodedPath(request).startsWith("/file/share/")) {
             return true;
         }
 

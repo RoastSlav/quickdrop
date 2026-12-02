@@ -25,7 +25,9 @@ class LinkGuardTest {
         // Built here, not as a field initializer, since @Mock fields aren't injected until after construction.
         // A real (provider-less) ReputationCheckService is used instead of a mock of it: isReputationCheckEnabled()
         // defaults to false on a bare mock, so check() short-circuits to "allowed" without an explicit stub.
-        linkGuard = new LinkGuard(new UrlNormalizationService(), new UrlSafetyValidator(), applicationSettingsService,
+        // RFC 2606 example domains resolve deterministically so unit tests never flake on upstream DNS.
+        UrlSafetyValidator validator = new org.rostislav.quickdrop.support.TestDnsConfig().testUrlSafetyValidator();
+        linkGuard = new LinkGuard(new UrlNormalizationService(), validator, applicationSettingsService,
                 new ReputationCheckService(java.util.List.of(), applicationSettingsService));
     }
 

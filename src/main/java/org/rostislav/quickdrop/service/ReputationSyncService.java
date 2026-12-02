@@ -85,7 +85,7 @@ public class ReputationSyncService {
         if (applicationSettingsService.isReputationPhishingArmyEnabled() && !phishingArmyProvider.isLoaded()) {
             CompletableFuture.runAsync(() -> refreshAndLog(PHISHING_ARMY_LABEL, phishingArmyProvider));
         }
-        if (applicationSettingsService.isReputationUrlhausEnabled() && !urlhausProvider.isLoaded()) {
+        if (urlhausProvider.isEnabled() && !urlhausProvider.isLoaded()) {
             CompletableFuture.runAsync(() -> refreshAndLog(URLHAUS_LABEL, urlhausProvider));
         }
         if (applicationSettingsService.isReputationNetApiEnabled() && !netApiProvider.isLoaded()) {
@@ -144,7 +144,7 @@ public class ReputationSyncService {
         if (applicationSettingsService.isReputationPhishingArmyEnabled()) {
             refreshAndLog(PHISHING_ARMY_LABEL, phishingArmyProvider);
         }
-        if (applicationSettingsService.isReputationUrlhausEnabled()) {
+        if (urlhausProvider.isEnabled()) {
             refreshAndLog(URLHAUS_LABEL, urlhausProvider);
         }
         if (applicationSettingsService.isReputationNetApiEnabled()) {

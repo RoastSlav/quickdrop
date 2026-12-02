@@ -21,6 +21,7 @@ import org.rostislav.quickdrop.service.AbstractHashFeedProvider.RefreshOutcome;
 class ReputationSyncServiceTest {
 
     private PhishingArmyProvider provider;
+    private UrlhausProvider urlhausProvider;
     private NetApiProvider netApiProvider;
     private ApplicationSettingsService applicationSettingsService;
     private AnalyticsService analyticsService;
@@ -29,11 +30,12 @@ class ReputationSyncServiceTest {
     @BeforeEach
     void setUp() {
         provider = mock(PhishingArmyProvider.class);
+        urlhausProvider = mock(UrlhausProvider.class);
         netApiProvider = mock(NetApiProvider.class);
         applicationSettingsService = mock(ApplicationSettingsService.class);
         analyticsService = mock(AnalyticsService.class);
         syncService = new ReputationSyncService(applicationSettingsService, provider,
-                mock(UrlhausProvider.class), netApiProvider, analyticsService);
+                urlhausProvider, netApiProvider, analyticsService);
     }
 
     @AfterEach
@@ -95,5 +97,27 @@ class ReputationSyncServiceTest {
                 .when(analyticsService).logEvent(any(), any(), any(), any());
 
         syncService.refreshAndLog("Phishing Army", provider);
+    }
+
+    @Test
+    void urlhausFeedIsNotLoadedWhenProviderIsDisabledWithoutAuthKey() {
+        when(applicationSettingsService.isReputationUrlhausEnabled()).thenReturn(true);
+        when(urlhausProvider.isEnabled()).thenReturn(false);
+
+        syncService.onSettingsChanged(new SettingsChangedEvent(new ApplicationSettingsEntity()));
+
+        verify(urlhausProvider, never()).refresh();
+    }
+
+    @Test
+    void enabledUrlhausFeedIsLoadedOnSettingsChange() {
+        when(urlhausProvider.isEnabled()).thenReturn(true);
+        when(urlhausProvider.isLoaded()).thenReturn(false);
+        when(urlhausProvider.refresh()).thenReturn(RefreshOutcome.updated(4200));
+
+        syncService.onSettingsChanged(new SettingsChangedEvent(new ApplicationSettingsEntity()));
+
+        verify(analyticsService, timeout(5000)).logEvent(eq(EventType.REPUTATION_FEED_UPDATED), isNull(), isNull(),
+                eq("URLhaus: 4,200 entries"));
     }
 }

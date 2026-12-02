@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -74,7 +75,29 @@ public abstract class AbstractHashFeedProvider {
         this.rawFeedFile = rawFeedFile;
     }
 
+    /**
+     * @return credential-free URL used in logs and activity records (also the default fetch target
+     *         unless {@link #requestUrl()} is overridden)
+     */
     protected abstract String feedUrl();
+
+    /**
+     * @return the actual URL to request when downloading the feed, or {@code null} when a required
+     *         credential is not configured yet (in which case {@link #refresh()} skips without
+     *         consuming the sync-interval window). Providers whose upstream requires a secret in
+     *         the URL path override this so {@link #feedUrl()} remains safe to log.
+     */
+    protected String requestUrl() {
+        return feedUrl();
+    }
+
+    /**
+     * Hook for subclasses whose {@link #requestUrl()} embeds a credential to scrub any residual
+     * secret fragments from error messages before they are logged or persisted to the activity log.
+     */
+    protected String redactForLog(String message) {
+        return message;
+    }
 
     /** @return minimum milliseconds between real downloads, regardless of how often {@link #refresh()} is called */
     protected abstract long minSyncIntervalMillis();
@@ -173,9 +196,13 @@ public abstract class AbstractHashFeedProvider {
         if (now - lastSyncAttemptEpochMillis < minSyncIntervalMillis()) {
             return RefreshOutcome.skipped();
         }
+        String targetUrl = requestUrl();
+        if (targetUrl == null || targetUrl.isBlank()) {
+            return RefreshOutcome.skipped();
+        }
         lastSyncAttemptEpochMillis = now;
         try {
-            FetchResult result = fetch();
+            FetchResult result = fetch(targetUrl);
             if (result.notModified()) {
                 logger.debug("[{}] feed unchanged (304)", feedUrl());
                 return RefreshOutcome.unchanged();
@@ -194,8 +221,9 @@ public abstract class AbstractHashFeedProvider {
         } catch (Exception e) {
             // Defensive catch-all: refresh() must never throw, or it would take the caller
             // (scheduler thread, or an ApplicationReadyEvent listener) down with it.
-            logger.warn("[{}] feed refresh failed: {}", feedUrl(), e.getMessage());
-            return RefreshOutcome.failed(e.getMessage());
+            String reason = sanitizeErrorMessage(e.getMessage(), targetUrl);
+            logger.warn("[{}] feed refresh failed: {}", feedUrl(), reason);
+            return RefreshOutcome.failed(reason);
         }
     }
 
@@ -364,9 +392,9 @@ public abstract class AbstractHashFeedProvider {
         }
     }
 
-    private FetchResult fetch() {
+    private FetchResult fetch(String targetUrl) {
         try {
-            return restTemplate.execute(feedUrl(), HttpMethod.GET,
+            return restTemplate.execute(URI.create(targetUrl), HttpMethod.GET,
                     request -> {
                         HttpHeaders headers = request.getHeaders();
                         extraHeaders().forEach(headers::add);
@@ -397,8 +425,19 @@ public abstract class AbstractHashFeedProvider {
                         return FetchResult.success(body, eTag, lastModified);
                     });
         } catch (Exception e) {
-            return FetchResult.failure(e.getMessage());
+            return FetchResult.failure(sanitizeErrorMessage(e.getMessage(), targetUrl));
         }
+    }
+
+    private String sanitizeErrorMessage(String message, String targetUrl) {
+        if (message == null) {
+            return null;
+        }
+        String sanitized = message;
+        if (targetUrl != null && !targetUrl.equals(feedUrl())) {
+            sanitized = sanitized.replace(targetUrl, feedUrl());
+        }
+        return redactForLog(sanitized);
     }
 
     /** Reads at most {@code maxBytes}, throwing if the stream has more — never buffers past the cap. */

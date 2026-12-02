@@ -98,6 +98,28 @@ public interface ShortLinkRepository extends JpaRepository<ShortLink, Long> {
     int decrementDownloadCount(@Param("id") Long id);
 
     /**
+     * Atomically claims one visit on a limited-use redirect link: increments {@code useCount}
+     * and decrements {@code remainingUses} in a single conditional UPDATE so concurrent
+     * requests cannot oversubscribe the configured limit. Returns 1 if claimed, 0 if already
+     * exhausted, expired, or removed.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query("UPDATE RedirectLink s SET s.remainingUses = s.remainingUses - 1, s.useCount = s.useCount + 1 " +
+            "WHERE s.id = :id AND s.remainingUses > 0 AND (s.expirationDate IS NULL OR s.expirationDate > :today)")
+    int claimLimitedRedirectVisit(@Param("id") Long id, @Param("today") LocalDate today);
+
+    /**
+     * Atomically increments {@code useCount} on an unlimited redirect link, rejecting links
+     * that were concurrently revoked or expired. Returns 1 if recorded, 0 otherwise.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Transactional
+    @Query("UPDATE RedirectLink s SET s.useCount = s.useCount + 1 " +
+            "WHERE s.id = :id AND s.remainingUses IS NULL AND (s.expirationDate IS NULL OR s.expirationDate > :today)")
+    int incrementRedirectUseCount(@Param("id") Long id, @Param("today") LocalDate today);
+
+    /**
      * Distinct from the inherited {@link #findById} (which returns the base {@link ShortLink}
      * type) so callers needing {@link UploadShareLink}-specific fields don't have to downcast.
      */

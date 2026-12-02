@@ -401,6 +401,19 @@ class FileDownloadServiceTest {
     }
 
     @Test
+    void streamFileByShareToken_limitedEncryptedNoSessionKey_doesNotDecrementUses() {
+        StoredFile upload = file("u6b", "f.txt", true);
+        UploadShareLink token = new UploadShareLink("tok", upload, null, 1);
+        token.shareKeyHash = "hash";
+        when(storageHealthService.isStorageDown()).thenReturn(false);
+        when(storageService.exists("u6b-share-tok")).thenReturn(true);
+
+        assertNull(newService().streamFileByShareToken(token, request()));
+        verify(shareTokenRepository, never()).decrementDownloadCount(any());
+        verify(activityLogRepository, never()).save(any());
+    }
+
+    @Test
     void streamFileByShareToken_withKeyAuth_streamsDecryptsAndCleansUp() throws Exception {
         StoredFile upload = file("u7", "f.txt", true);
         UploadShareLink token = new UploadShareLink("tok", upload, null, 1);

@@ -119,10 +119,11 @@ class ShortLinkRestControllerTest extends ControllerTestSupport {
         ensureAdminPasswordSet();
         updateSettings(s -> {
             s.setShortenerDomainRuleMode("BLOCKLIST");
-            s.setShortenerDomainRules("evil.com");
+            s.setShortenerDomainRules("example.com");
         });
-        mockMvc.perform(post("/api/link").with(csrf()).param("url", "https://evil.com/page"))
-                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/api/link").with(csrf()).param("url", "https://example.com/page"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("This destination has been blocked by the administrator."));
     }
 
     @Test

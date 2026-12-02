@@ -75,7 +75,7 @@ public class NetApiProvider extends AbstractHashFeedProvider implements Reputati
         if (host == null) {
             return false;
         }
-        for (String candidate : PhishingArmyProvider.suffixCandidates(host.toLowerCase(Locale.ROOT))) {
+        for (String candidate : suffixCandidates(host.toLowerCase(Locale.ROOT))) {
             if (tier1Contains(Fnv1aHash.hash64(candidate)) && tier2Confirm(candidate)) {
                 return true;
             }

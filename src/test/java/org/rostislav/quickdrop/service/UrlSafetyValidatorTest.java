@@ -15,8 +15,14 @@ class UrlSafetyValidatorTest {
     private final UrlSafetyValidator validator = new UrlSafetyValidator();
 
     @Test
-    void httpsToPublicHostIsSafe() {
-        assertTrue(validator.validate(URI.create("https://example.com/page")).isEmpty());
+    void httpsToPublicHostIsSafe() throws Exception {
+        InetAddress publicAddr = InetAddress.getByName("93.184.216.34");
+        try (MockedStatic<InetAddress> mockedInetAddress = Mockito.mockStatic(InetAddress.class, Mockito.CALLS_REAL_METHODS)) {
+            mockedInetAddress.when(() -> InetAddress.getAllByName("example.com"))
+                    .thenReturn(new InetAddress[]{publicAddr});
+
+            assertTrue(validator.validate(URI.create("https://example.com/page")).isEmpty());
+        }
     }
 
     @Test

@@ -448,7 +448,8 @@ they appear in the settings tabs.
 
 | Setting                                | Default     | Description                                                                                                                                                    |
 |----------------------------------------|-------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Discord webhook / URL                  | off / empty | Webhook notifications                                                                                                                                          |
+| Public Base URL                        | empty       | Canonical instance URL (e.g. `https://drop.example.com`) used to include clickable links in Discord and email notifications                                    |
+| Discord webhook / URL                  | off / empty | Rich embed webhook notifications                                                                                                                               |
 | Email notifications                    | off         | SMTP notifications                                                                                                                                             |
 | SMTP host / port / username / password | empty / 587 | SMTP server                                                                                                                                                    |
 | SMTP TLS / SSL                         | off / off   | STARTTLS or implicit SSL                                                                                                                                       |

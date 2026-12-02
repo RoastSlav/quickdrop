@@ -369,6 +369,12 @@ public class ApplicationSettingsService {
         }
         entity.setDiscordWebhookEnabled(settings.isDiscordWebhookEnabled());
         entity.setDiscordWebhookUrl(webhookUrl);
+        String normalizedBaseUrl = normalizePublicBaseUrl(settings.getPublicBaseUrl());
+        if (normalizedBaseUrl != null) {
+            entity.setPublicBaseUrl(normalizedBaseUrl.isEmpty() ? null : normalizedBaseUrl);
+        } else {
+            logger.warn("Public base URL rejected at save: must be http:// or https:// with a valid host");
+        }
         entity.setEmailNotificationsEnabled(settings.isEmailNotificationsEnabled());
         entity.setEmailFrom(settings.getEmailFrom());
         entity.setEmailTo(settings.getEmailTo());
@@ -735,6 +741,47 @@ public class ApplicationSettingsService {
 
     public String getDiscordWebhookUrl() {
         return self.getApplicationSettings().getDiscordWebhookUrl();
+    }
+
+    /**
+     * Validates and normalises a configured public base URL.
+     *
+     * @param raw raw admin input
+     * @return {@code ""} if {@code raw} is {@code null} or blank, the normalised URL with any
+     *         trailing slashes stripped if valid, or {@code null} if invalid
+     */
+    public static String normalizePublicBaseUrl(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        try {
+            java.net.URI uri = new java.net.URI(trimmed);
+            String scheme = uri.getScheme();
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+                return null;
+            }
+            if (uri.getHost() == null || uri.getHost().isBlank()) {
+                return null;
+            }
+            if (uri.getUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null) {
+                return null;
+            }
+            while (trimmed.endsWith("/")) {
+                trimmed = trimmed.substring(0, trimmed.length() - 1);
+            }
+            return trimmed;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * @return normalised public base URL with no trailing slash, or {@code null} if unset
+     */
+    public String getPublicBaseUrl() {
+        String normalized = normalizePublicBaseUrl(self.getApplicationSettings().getPublicBaseUrl());
+        return (normalized == null || normalized.isEmpty()) ? null : normalized;
     }
 
     public boolean isEmailNotificationsEnabled() {

@@ -49,6 +49,7 @@ public class ApplicationSettingsViewModel {
     private boolean hideFromListAdminOnly;
     private boolean discordWebhookEnabled;
     private String discordWebhookUrl;
+    private String publicBaseUrl;
     private boolean emailNotificationsEnabled;
     private String emailFrom;
     private String emailTo;
@@ -168,6 +169,7 @@ public class ApplicationSettingsViewModel {
         this.hideFromListAdminOnly = settings.isHideFromListAdminOnly();
         this.discordWebhookEnabled = settings.isDiscordWebhookEnabled();
         this.discordWebhookUrl = settings.getDiscordWebhookUrl();
+        this.publicBaseUrl = settings.getPublicBaseUrl();
         this.emailNotificationsEnabled = settings.isEmailNotificationsEnabled();
         this.emailFrom = settings.getEmailFrom();
         this.emailTo = settings.getEmailTo();
@@ -424,6 +426,14 @@ public class ApplicationSettingsViewModel {
 
     public void setDiscordWebhookUrl(String discordWebhookUrl) {
         this.discordWebhookUrl = discordWebhookUrl;
+    }
+
+    public String getPublicBaseUrl() {
+        return publicBaseUrl;
+    }
+
+    public void setPublicBaseUrl(String publicBaseUrl) {
+        this.publicBaseUrl = publicBaseUrl;
     }
 
     public boolean isEmailNotificationsEnabled() {

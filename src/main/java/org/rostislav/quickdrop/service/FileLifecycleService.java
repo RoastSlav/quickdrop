@@ -298,7 +298,11 @@ public class FileLifecycleService {
         logger.info("Upload inserted into database: {}", upload);
         Upload saved = uploadRepository.save(upload);
         activityLogRepository.save(new ActivityLog(saved, EventType.UPLOAD, uploadRequest.uploaderIp, uploadRequest.uploaderUserAgent));
-        notificationService.notifyFileAction(saved, EventType.UPLOAD);
+        // Pastes fire their own PASTE_CREATE notification in PasteService#createPaste so they
+        // respect notifyOnPasteCreate rather than triggering a duplicate file-upload alert.
+        if (!saved.isPaste()) {
+            notificationService.notifyFileAction(saved, EventType.UPLOAD);
+        }
         return saved;
     }
 

@@ -6,15 +6,24 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.rostislav.quickdrop.service.AbstractHashFeedProvider.RefreshOutcome;
 import org.springframework.boot.restclient.RestTemplateBuilder;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.client.MockRestServiceServer;
 
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withException;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 /**
  * Exercises the real CSV-parse/hash/tier-1/tier-2 pipeline against known feed content via
@@ -30,10 +39,12 @@ class UrlhausProviderTest {
     private ApplicationSettingsService applicationSettingsService;
 
     private UrlhausProvider provider;
+    private Path feedFile;
 
     @BeforeEach
     void setUp(@TempDir Path tempDir) {
-        provider = new UrlhausProvider(new RestTemplateBuilder(), applicationSettingsService, tempDir.resolve("urlhaus.csv"));
+        feedFile = tempDir.resolve("urlhaus.csv");
+        provider = new UrlhausProvider(new RestTemplateBuilder(), applicationSettingsService, feedFile);
     }
 
     private void load(String feedContent) throws IOException {
@@ -84,5 +95,81 @@ class UrlhausProviderTest {
     @Test
     void id() {
         assertEquals("urlhaus", provider.id());
+    }
+
+    @Test
+    void requestUrlEmbedsTrimmedEncodedAuthKeyAndKeepsFeedUrlRedacted() {
+        when(applicationSettingsService.getUrlhausAuthKey()).thenReturn("  secret/key+1  ");
+
+        assertEquals("https://urlhaus-api.abuse.ch/v2/files/exports/secret%2Fkey+1/online.csv", provider.requestUrl());
+        assertEquals("https://urlhaus-api.abuse.ch/v2/files/exports/<AUTH-KEY>/online.csv", provider.feedUrl());
+        assertFalse(provider.feedUrl().contains("secret"));
+    }
+
+    @Test
+    void refreshFetchesV2OnlineCsvExportAndLoadsEntries() throws Exception {
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        RestTemplateBuilder builder = new RestTemplateBuilder()
+                .additionalCustomizers(rt -> serverRef.set(MockRestServiceServer.bindTo(rt).build()));
+        UrlhausProvider mockBackedProvider = new UrlhausProvider(builder, applicationSettingsService, feedFile);
+
+        when(applicationSettingsService.getUrlhausAuthKey()).thenReturn("my-auth-key");
+        serverRef.get().expect(requestTo("https://urlhaus-api.abuse.ch/v2/files/exports/my-auth-key/online.csv"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("# header\n" + SAMPLE_ROW + "\n", MediaType.TEXT_PLAIN));
+
+        RefreshOutcome outcome = mockBackedProvider.refresh();
+
+        serverRef.get().verify();
+        assertEquals(RefreshOutcome.Status.UPDATED, outcome.status());
+        assertEquals(1, outcome.entryCount());
+        assertTrue(mockBackedProvider.isLoaded());
+        assertTrue(mockBackedProvider.isMalicious(URI.create("http://evil.example/malware.exe")));
+    }
+
+    @Test
+    void refreshSkipsWithoutConsumingRateLimitWhenAuthKeyIsBlank() throws Exception {
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        RestTemplateBuilder builder = new RestTemplateBuilder()
+                .additionalCustomizers(rt -> serverRef.set(MockRestServiceServer.bindTo(rt).build()));
+        UrlhausProvider mockBackedProvider = new UrlhausProvider(builder, applicationSettingsService, feedFile);
+
+        when(applicationSettingsService.getUrlhausAuthKey()).thenReturn("   ");
+        assertEquals(RefreshOutcome.Status.SKIPPED, mockBackedProvider.refresh().status());
+        assertFalse(mockBackedProvider.isLoaded());
+
+        when(applicationSettingsService.getUrlhausAuthKey()).thenReturn("fresh-key");
+        serverRef.get().expect(requestTo("https://urlhaus-api.abuse.ch/v2/files/exports/fresh-key/online.csv"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(SAMPLE_ROW + "\n", MediaType.TEXT_PLAIN));
+
+        RefreshOutcome outcome = mockBackedProvider.refresh();
+        serverRef.get().verify();
+        assertEquals(RefreshOutcome.Status.UPDATED, outcome.status());
+        assertTrue(mockBackedProvider.isLoaded());
+    }
+
+    @Test
+    void refreshRedactsAuthKeyFromNetworkErrorMessages() {
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        RestTemplateBuilder builder = new RestTemplateBuilder()
+                .additionalCustomizers(rt -> serverRef.set(MockRestServiceServer.bindTo(rt).build()));
+        UrlhausProvider mockBackedProvider = new UrlhausProvider(builder, applicationSettingsService, feedFile);
+
+        String secretKey = "super-secret-urlhaus-key";
+        when(applicationSettingsService.getUrlhausAuthKey()).thenReturn(secretKey);
+        serverRef.get().expect(requestTo("https://urlhaus-api.abuse.ch/v2/files/exports/" + secretKey + "/online.csv"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withException(new IOException("connection refused")));
+
+        RefreshOutcome outcome = mockBackedProvider.refresh();
+
+        serverRef.get().verify();
+        assertEquals(RefreshOutcome.Status.FAILED, outcome.status());
+        assertNotNull(outcome.failureReason());
+        assertFalse(outcome.failureReason().contains(secretKey),
+                "failure reason must never expose the Auth-Key: " + outcome.failureReason());
+        assertTrue(outcome.failureReason().contains("<AUTH-KEY>"),
+                "failure reason should keep the redacted URL for debugging: " + outcome.failureReason());
     }
 }

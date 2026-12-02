@@ -111,8 +111,8 @@ class PhishingArmyProviderTest {
     @Test
     void suffixCandidatesWalksLabelsAndStopsBeforeTheBareTld() {
         assertEquals(List.of("a.b.evil.com", "b.evil.com", "evil.com"),
-                PhishingArmyProvider.suffixCandidates("a.b.evil.com"));
-        assertEquals(List.of("evil.com"), PhishingArmyProvider.suffixCandidates("evil.com"));
+                AbstractHashFeedProvider.suffixCandidates("a.b.evil.com"));
+        assertEquals(List.of("evil.com"), AbstractHashFeedProvider.suffixCandidates("evil.com"));
     }
 
     @Test

@@ -235,6 +235,31 @@ class AdminViewControllerTest extends ControllerTestSupport {
                 .andExpect(status().isBadRequest());
     }
 
+    @Test
+    void postApiSave_invalidPublicBaseUrl_returns400AndDoesNotPersist() throws Exception {
+        MockHttpSession session = adminSession();
+        String before = applicationSettingsRepository.findById(1L).orElseThrow().getPublicBaseUrl();
+        mockMvc.perform(settingsFormParams(post("/admin/api/save").session(session).with(csrf()), "0 0 2 * * *")
+                        .param("publicBaseUrl", "javascript:alert(1)"))
+                .andExpect(status().isBadRequest());
+        assertEquals(before, applicationSettingsRepository.findById(1L).orElseThrow().getPublicBaseUrl());
+    }
+
+    @Test
+    void postApiSave_validPublicBaseUrl_normalizesAndPersists() throws Exception {
+        MockHttpSession session = adminSession();
+        String before = applicationSettingsRepository.findById(1L).orElseThrow().getPublicBaseUrl();
+        try {
+            mockMvc.perform(settingsFormParams(post("/admin/api/save").session(session).with(csrf()), "0 0 2 * * *")
+                            .param("publicBaseUrl", "https://drop.example.com/"))
+                    .andExpect(status().isOk());
+            assertEquals("https://drop.example.com",
+                    applicationSettingsRepository.findById(1L).orElseThrow().getPublicBaseUrl());
+        } finally {
+            updateSettings(settings -> settings.setPublicBaseUrl(before));
+        }
+    }
+
     // POST /admin/settings/accept-reputation-terms
 
     @Test

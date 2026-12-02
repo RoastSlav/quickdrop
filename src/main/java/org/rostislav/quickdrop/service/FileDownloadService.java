@@ -214,6 +214,26 @@ public class FileDownloadService {
             return null;
         }
 
+        Upload upload = shareTokenEntity.upload;
+        String sidecarKey = null;
+        String shareKey = null;
+
+        if (shareTokenEntity.shareKeyHash != null) {
+            sidecarKey = upload.uuid + "-share-" + shareTokenEntity.code;
+            if (!storageService.exists(sidecarKey)) {
+                logger.warn("Sidecar missing for token {}, deleting broken token", shareTokenEntity.code);
+                shortLinkRepository.deleteByIdTransactional(shareTokenEntity.getId());
+                return null;
+            }
+            // Enforce key auth server-side BEFORE claiming a download slot so an
+            // unauthenticated caller without the share key cannot exhaust remainingUses.
+            shareKey = (String) request.getSession().getAttribute("share-key-" + shareTokenEntity.code);
+            if (shareKey == null) {
+                logger.warn("Share download blocked: no session key for token {}", shareTokenEntity.code);
+                return null;
+            }
+        }
+
         // Atomically claim a download slot BEFORE streaming any bytes. This is the actual
         // admission decision for limited-download tokens — without it, two concurrent
         // requests both pass the SELECT-based validateShareToken() check above and both
@@ -227,27 +247,14 @@ public class FileDownloadService {
             }
         }
 
-        Upload upload = shareTokenEntity.upload;
-
         if (shareTokenEntity.shareKeyHash != null) {
-            String sidecarKey = upload.uuid + "-share-" + shareTokenEntity.code;
-            if (!storageService.exists(sidecarKey)) {
-                logger.warn("Sidecar missing for token {}, deleting broken token", shareTokenEntity.code);
-                shortLinkRepository.deleteByIdTransactional(shareTokenEntity.getId());
-                return null;
-            }
-            // Enforce key auth server-side: if the session has no validated key the
-            // caller has not gone through the /share/{token}/auth flow — refuse download.
-            String shareKey = (String) request.getSession().getAttribute("share-key-" + shareTokenEntity.code);
-            if (shareKey == null) {
-                logger.warn("Share download blocked: no session key for token {}", shareTokenEntity.code);
-                return null;
-            }
+            final String encryptedSidecarKey = sidecarKey;
+            final String validatedShareKey = shareKey;
             logHistory(upload, request, EventType.SHARE_DOWNLOAD);
             return outputStream -> {
                 try {
-                    InputStream raw = storageService.getInputStream(sidecarKey);
-                    try (InputStream decIn = encryptionService.getDecryptedInputStream(raw, shareKey)) {
+                    InputStream raw = storageService.getInputStream(encryptedSidecarKey);
+                    try (InputStream decIn = encryptionService.getDecryptedInputStream(raw, validatedShareKey)) {
                         byte[] buffer = new byte[8192];
                         int bytesRead;
                         while ((bytesRead = decIn.read(buffer)) != -1) {
@@ -260,7 +267,7 @@ public class FileDownloadService {
                     // EncryptionService), so a wrong/corrupted share key can fail mid-stream,
                     // after the response is already committed. Log server-side, never let the
                     // detail reach the client.
-                    logger.warn("Error streaming share sidecar {}: {}", sidecarKey, e.getMessage());
+                    logger.warn("Error streaming share sidecar {}: {}", encryptedSidecarKey, e.getMessage());
                 } finally {
                     updateShareTokenAfterDownload(shareTokenEntity, upload);
                 }

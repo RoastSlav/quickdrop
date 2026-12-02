@@ -85,25 +85,33 @@ class LinkGuardTest {
         assertEquals("invalid_url", verdict.reasonCode());
     }
 
-    // domain rules
+    // domain rules — use an always-safe UrlSafetyValidator so these tests verify
+    // domain-rule matching directly without depending on live DNS resolution of
+    // third-party domains like evil.com or other.com.
+
+    private LinkGuard guardWithoutDnsCheck() {
+        UrlSafetyValidator alwaysSafe = mock(UrlSafetyValidator.class);
+        when(alwaysSafe.validate(org.mockito.ArgumentMatchers.any())).thenReturn(java.util.Optional.empty());
+        return new LinkGuard(new UrlNormalizationService(), alwaysSafe,
+                applicationSettingsService, new ReputationCheckService(java.util.List.of(), applicationSettingsService));
+    }
 
     @Test
     void blocklistRejectsAListedDomain() {
         when(applicationSettingsService.getShortenerDomainRuleMode()).thenReturn("BLOCKLIST");
         when(applicationSettingsService.getShortenerDomainRules()).thenReturn("evil.com");
 
-        LinkVerdict verdict = linkGuard.checkForCreation("https://evil.com/page");
+        LinkVerdict verdict = guardWithoutDnsCheck().checkForCreation("https://evil.com/page");
         assertFalse(verdict.allowed());
         assertEquals("domain_rejected", verdict.reasonCode());
     }
 
     @Test
     void blocklistRejectsASubdomainOfAListedDomain() {
-        // www.example.com (a real, resolvable domain) is used because UrlSafetyValidator's DNS lookup runs before the domain-rule check; a made-up subdomain would fail for unsafe_destination first, leaving the domain-rule stubs unexercised.
         when(applicationSettingsService.getShortenerDomainRuleMode()).thenReturn("BLOCKLIST");
         when(applicationSettingsService.getShortenerDomainRules()).thenReturn("example.com");
 
-        LinkVerdict verdict = linkGuard.checkForCreation("https://www.example.com/page");
+        LinkVerdict verdict = guardWithoutDnsCheck().checkForCreation("https://sub.example.com/page");
         assertFalse(verdict.allowed());
         assertEquals("domain_rejected", verdict.reasonCode());
     }
@@ -113,22 +121,16 @@ class LinkGuardTest {
         when(applicationSettingsService.getShortenerDomainRuleMode()).thenReturn("BLOCKLIST");
         when(applicationSettingsService.getShortenerDomainRules()).thenReturn("evil.com");
 
-        LinkVerdict verdict = linkGuard.checkForCreation("https://example.com/page");
+        LinkVerdict verdict = guardWithoutDnsCheck().checkForCreation("https://example.com/page");
         assertTrue(verdict.allowed());
     }
 
     @Test
     void blocklistDoesNotFalsePositiveOnASuffixThatIsNotADomainBoundary() {
-        // domainMatches must compare on a dot boundary, not raw string suffix. "notevil.com" isn't a registered domain, so a mocked always-safe validator isolates this from the real DNS lookup.
-        UrlSafetyValidator alwaysSafe = mock(UrlSafetyValidator.class);
-        when(alwaysSafe.validate(org.mockito.ArgumentMatchers.any())).thenReturn(java.util.Optional.empty());
-        LinkGuard guardWithoutDnsCheck = new LinkGuard(new UrlNormalizationService(), alwaysSafe,
-                applicationSettingsService, new ReputationCheckService(java.util.List.of(), applicationSettingsService));
-
         when(applicationSettingsService.getShortenerDomainRuleMode()).thenReturn("BLOCKLIST");
         when(applicationSettingsService.getShortenerDomainRules()).thenReturn("evil.com");
 
-        LinkVerdict verdict = guardWithoutDnsCheck.checkForCreation("https://notevil.com/page");
+        LinkVerdict verdict = guardWithoutDnsCheck().checkForCreation("https://notevil.com/page");
         assertTrue(verdict.allowed());
     }
 
@@ -137,7 +139,7 @@ class LinkGuardTest {
         when(applicationSettingsService.getShortenerDomainRuleMode()).thenReturn("ALLOWLIST");
         when(applicationSettingsService.getShortenerDomainRules()).thenReturn("example.com");
 
-        LinkVerdict verdict = linkGuard.checkForCreation("https://other.com/page");
+        LinkVerdict verdict = guardWithoutDnsCheck().checkForCreation("https://other.com/page");
         assertFalse(verdict.allowed());
         assertEquals("domain_rejected", verdict.reasonCode());
     }
@@ -147,7 +149,7 @@ class LinkGuardTest {
         when(applicationSettingsService.getShortenerDomainRuleMode()).thenReturn("ALLOWLIST");
         when(applicationSettingsService.getShortenerDomainRules()).thenReturn("example.com");
 
-        LinkVerdict verdict = linkGuard.checkForCreation("https://example.com/page");
+        LinkVerdict verdict = guardWithoutDnsCheck().checkForCreation("https://example.com/page");
         assertTrue(verdict.allowed());
     }
 
@@ -155,7 +157,7 @@ class LinkGuardTest {
     void domainRuleModeOffIgnoresAConfiguredList() {
         when(applicationSettingsService.getShortenerDomainRuleMode()).thenReturn("OFF");
 
-        LinkVerdict verdict = linkGuard.checkForCreation("https://example.com/page");
+        LinkVerdict verdict = guardWithoutDnsCheck().checkForCreation("https://example.com/page");
         assertTrue(verdict.allowed());
     }
 
@@ -164,8 +166,9 @@ class LinkGuardTest {
         when(applicationSettingsService.getShortenerDomainRuleMode()).thenReturn("BLOCKLIST");
         when(applicationSettingsService.getShortenerDomainRules()).thenReturn("\nEVIL.com\n\n");
 
-        LinkVerdict verdict = linkGuard.checkForCreation("https://evil.com/page");
+        LinkVerdict verdict = guardWithoutDnsCheck().checkForCreation("https://evil.com/page");
         assertFalse(verdict.allowed());
+        assertEquals("domain_rejected", verdict.reasonCode());
     }
 
     @Test
@@ -174,7 +177,7 @@ class LinkGuardTest {
         when(applicationSettingsService.getShortenerDomainRuleMode()).thenReturn("BLOCKLIST");
         when(applicationSettingsService.getShortenerDomainRules()).thenReturn("evil.com");
 
-        LinkVerdict verdict = linkGuard.checkForRedirect("https://evil.com/page");
+        LinkVerdict verdict = guardWithoutDnsCheck().checkForRedirect("https://evil.com/page");
         assertFalse(verdict.allowed());
         assertEquals("domain_rejected", verdict.reasonCode());
     }

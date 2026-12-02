@@ -18,12 +18,13 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>Classified endpoint groups:
  * <ul>
- *   <li>{@code /file/password} → {@code file-password}</li>
- *   <li>{@code /admin/password} → {@code admin-login}</li>
+ *   <li>{@code /file/password} (non-GET/HEAD/OPTIONS) → {@code file-password}</li>
+ *   <li>{@code /admin/password} (non-GET/HEAD/OPTIONS) → {@code admin-login}</li>
  *   <li>{@code /share/**} and {@code /api/file/download/**} → {@code share-download}
  *       (one shared bucket — both consume the same share token)</li>
  *   <li>{@code /api/link} → {@code shortlink-create}</li>
- *   <li>{@code /s/**} → {@code shortlink-resolve}</li>
+ *   <li>{@code /s/**} and {@code /api/link/{code}/qr.{svg,png}} → {@code shortlink-resolve}
+ *       (one shared bucket — all resolve a short code and act as an existence check)</li>
  * </ul>
  *
  * <p>Window: 60 seconds, limit: 10 attempts per (clientAddr, endpointGroup). Exceeding the
@@ -53,7 +54,8 @@ public class RateLimitInterceptor implements HandlerInterceptor {
     public boolean preHandle(HttpServletRequest request,
                              HttpServletResponse response,
                              Object handler) throws Exception {
-        String group = classifyEndpoint(request.getRequestURI());
+        String path = InterceptorPathUtils.resolveMatchedPatternOrPath(request);
+        String group = classifyEndpoint(request.getMethod(), path);
         if (group == null) {
             return true;
         }
@@ -94,34 +96,43 @@ public class RateLimitInterceptor implements HandlerInterceptor {
     }
 
     /**
-     * Classifies the request URI into an endpoint group, or returns {@code null}
-     * if the endpoint should not be rate-limited.
+     * Classifies the canonical matched pattern or decoded path into an endpoint group, or
+     * returns {@code null} if the request should not be rate-limited.
      */
-    private String classifyEndpoint(String uri) {
-        if (uri == null) {
+    private String classifyEndpoint(String method, String path) {
+        if (path == null || path.isEmpty()) {
             return null;
         }
-        if (uri.equals("/file/password") || uri.startsWith("/file/password/")) {
-            return "file-password";
+        if (path.equals("/file/password") || path.startsWith("/file/password/")) {
+            return isReadOnlyMethod(method) ? null : "file-password";
         }
-        if (uri.equals("/admin/password") || uri.startsWith("/admin/password/")) {
-            return "admin-login";
+        if (path.equals("/admin/password") || path.startsWith("/admin/password/")) {
+            return isReadOnlyMethod(method) ? null : "admin-login";
         }
         // Grouped with /share/** on purpose: both take the same share token, so counting
         // them separately would hand an enumerator two independent quotas for one secret.
         // /api/file/download/** must be listed explicitly — it is the endpoint that
         // actually streams bytes, and it is reachable without ever touching /share/**,
         // so limiting only the HTML page left the byte-serving path unthrottled.
-        if (uri.startsWith("/share/") || uri.startsWith("/api/file/download/")) {
+        if (path.startsWith("/share/") || path.startsWith("/api/file/download/")) {
             return "share-download";
         }
-        if (uri.equals("/api/link")) {
+        if (path.equals("/api/link")) {
             return "shortlink-create";
         }
-        if (uri.startsWith("/" + ShortCodeService.DEFAULT_PATH_PREFIX + "/")) {
+        // /api/link/{code}/qr.{svg,png} also resolves any short code to 200 vs 404, so it
+        // shares the shortlink-resolve bucket to prevent unthrottled code enumeration.
+        if (path.startsWith("/" + ShortCodeService.DEFAULT_PATH_PREFIX + "/")
+                || (path.startsWith("/api/link/") && (path.endsWith("/qr.svg") || path.endsWith("/qr.png")))) {
             return "shortlink-resolve";
         }
         return null;
+    }
+
+    private static boolean isReadOnlyMethod(String method) {
+        return "GET".equalsIgnoreCase(method)
+                || "HEAD".equalsIgnoreCase(method)
+                || "OPTIONS".equalsIgnoreCase(method);
     }
 
     private static class RateLimitEntry {

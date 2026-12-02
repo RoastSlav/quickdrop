@@ -116,18 +116,21 @@ public class ShortLinkViewController {
         }
 
         RedirectLink redirectLink = (RedirectLink) link;
+        boolean isAdmin = sessionService.hasValidAdminSession(request);
+        if (!showInterstitial(isAdmin)) {
+            // The view and the visit collapse into one step here, so check safety and claim atomically now.
+            RequesterInfo info = getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
+            Optional<ShortLink> resolved = shortLinkService.resolveAndRecordVisit(code, info.ipAddress(), info.userAgent());
+            if (resolved.isEmpty()) {
+                return INVALID_SHARE_LINK_VIEW;
+            }
+            return "redirect:" + ((RedirectLink) resolved.get()).targetUrl;
+        }
+
         if (!linkGuard.checkForRedirect(redirectLink.targetUrl).allowed()) {
             RequesterInfo blockedInfo = getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
             shortLinkService.logBlockedVisit(link, blockedInfo.ipAddress(), blockedInfo.userAgent());
             return INVALID_SHARE_LINK_VIEW;
-        }
-
-        boolean isAdmin = sessionService.hasValidAdminSession(request);
-        if (!showInterstitial(isAdmin)) {
-            // The view and the visit collapse into one step here, so consume now.
-            RequesterInfo info = getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
-            shortLinkService.resolveAndRecordVisit(code, info.ipAddress(), info.userAgent());
-            return "redirect:" + redirectLink.targetUrl;
         }
 
         model.addAttribute("prefix", ShortCodeService.DEFAULT_PATH_PREFIX);
@@ -142,8 +145,9 @@ public class ShortLinkViewController {
      * Confirms a redirect-link interstitial: re-validates, records the visit, and redirects.
      */
     @GetMapping("/" + ShortCodeService.DEFAULT_PATH_PREFIX + "/{code}/go")
-    public String confirm(@PathVariable String code) {
-        Optional<ShortLink> resolved = shortLinkService.resolveAndRecordVisit(code);
+    public String confirm(@PathVariable String code, HttpServletRequest request) {
+        RequesterInfo info = getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
+        Optional<ShortLink> resolved = shortLinkService.resolveAndRecordVisit(code, info.ipAddress(), info.userAgent());
         if (resolved.isEmpty()) {
             return INVALID_SHARE_LINK_VIEW;
         }

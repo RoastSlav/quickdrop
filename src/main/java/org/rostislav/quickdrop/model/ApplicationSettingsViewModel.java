@@ -49,6 +49,7 @@ public class ApplicationSettingsViewModel {
     private boolean hideFromListAdminOnly;
     private boolean discordWebhookEnabled;
     private String discordWebhookUrl;
+    private String publicBaseUrl;
     private boolean emailNotificationsEnabled;
     private String emailFrom;
     private String emailTo;
@@ -81,6 +82,7 @@ public class ApplicationSettingsViewModel {
     private boolean reputationPhishingArmyEnabled;
     private boolean reputationUrlhausEnabled;
     private boolean reputationSafeBrowsingEnabled;
+    private boolean reputationNetApiEnabled;
     private boolean reputationFailClosed;
     private String reputationFeedCron;
     private boolean activityRetentionEnabled;
@@ -96,6 +98,7 @@ public class ApplicationSettingsViewModel {
     private LocalDateTime phishingArmyTermsAcceptedAt;
     private LocalDateTime urlhausTermsAcceptedAt;
     private LocalDateTime safeBrowsingTermsAcceptedAt;
+    private LocalDateTime netApiTermsAcceptedAt;
     private String appName;
     private String logoFileName;
     private String defaultLanguage;
@@ -166,6 +169,7 @@ public class ApplicationSettingsViewModel {
         this.hideFromListAdminOnly = settings.isHideFromListAdminOnly();
         this.discordWebhookEnabled = settings.isDiscordWebhookEnabled();
         this.discordWebhookUrl = settings.getDiscordWebhookUrl();
+        this.publicBaseUrl = settings.getPublicBaseUrl();
         this.emailNotificationsEnabled = settings.isEmailNotificationsEnabled();
         this.emailFrom = settings.getEmailFrom();
         this.emailTo = settings.getEmailTo();
@@ -198,6 +202,7 @@ public class ApplicationSettingsViewModel {
         this.reputationPhishingArmyEnabled = settings.isReputationPhishingArmyEnabled();
         this.reputationUrlhausEnabled = settings.isReputationUrlhausEnabled();
         this.reputationSafeBrowsingEnabled = settings.isReputationSafeBrowsingEnabled();
+        this.reputationNetApiEnabled = settings.isReputationNetApiEnabled();
         this.reputationFailClosed = settings.isReputationFailClosed();
         this.reputationFeedCron = settings.getReputationFeedCron();
         this.activityRetentionEnabled = settings.isActivityRetentionEnabled();
@@ -213,6 +218,7 @@ public class ApplicationSettingsViewModel {
         this.phishingArmyTermsAcceptedAt = settings.getPhishingArmyTermsAcceptedAt();
         this.urlhausTermsAcceptedAt = settings.getUrlhausTermsAcceptedAt();
         this.safeBrowsingTermsAcceptedAt = settings.getSafeBrowsingTermsAcceptedAt();
+        this.netApiTermsAcceptedAt = settings.getNetApiTermsAcceptedAt();
         this.appName = settings.getAppName();
         this.logoFileName = settings.getLogoFileName();
         this.defaultLanguage = settings.getDefaultLanguage();
@@ -420,6 +426,14 @@ public class ApplicationSettingsViewModel {
 
     public void setDiscordWebhookUrl(String discordWebhookUrl) {
         this.discordWebhookUrl = discordWebhookUrl;
+    }
+
+    public String getPublicBaseUrl() {
+        return publicBaseUrl;
+    }
+
+    public void setPublicBaseUrl(String publicBaseUrl) {
+        this.publicBaseUrl = publicBaseUrl;
     }
 
     public boolean isEmailNotificationsEnabled() {
@@ -678,6 +692,14 @@ public class ApplicationSettingsViewModel {
         this.reputationSafeBrowsingEnabled = reputationSafeBrowsingEnabled;
     }
 
+    public boolean isReputationNetApiEnabled() {
+        return reputationNetApiEnabled;
+    }
+
+    public void setReputationNetApiEnabled(boolean reputationNetApiEnabled) {
+        this.reputationNetApiEnabled = reputationNetApiEnabled;
+    }
+
     public boolean isReputationFailClosed() {
         return reputationFailClosed;
     }
@@ -789,6 +811,10 @@ public class ApplicationSettingsViewModel {
 
     public LocalDateTime getSafeBrowsingTermsAcceptedAt() {
         return safeBrowsingTermsAcceptedAt;
+    }
+
+    public LocalDateTime getNetApiTermsAcceptedAt() {
+        return netApiTermsAcceptedAt;
     }
 
     public String getAppName() {

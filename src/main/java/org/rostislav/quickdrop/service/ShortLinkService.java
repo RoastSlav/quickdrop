@@ -248,13 +248,17 @@ public class ShortLinkService {
      * <p>For redirect links, destination safety is re-checked via
      * {@link LinkGuard#checkForRedirect} — a host that was safe when the link was created
      * can be repointed at a private address later (DNS rebinding), so this is not a
-     * one-time gate. Visit recording here is not the atomic claim-before-streaming pattern
-     * {@link org.rostislav.quickdrop.repository.ShortLinkRepository#decrementDownloadCount}
-     * uses for file downloads — a redirect has no expensive resource to over-serve, so a
-     * benign race under concurrent requests isn't worth the extra query.
+     * one-time gate. Visit consumption uses a single conditional UPDATE
+     * ({@link ShortLinkRepository#claimLimitedRedirectVisit} for limited-use links,
+     * {@link ShortLinkRepository#incrementRedirectUseCount} for unlimited links) so
+     * concurrent requests cannot redeem a limited-use link more times than configured.
+     *
+     * <p>Upload-share links returned by code lookup are not decremented here — their
+     * download budget is claimed atomically when bytes are served by
+     * {@link FileDownloadService#streamFileByShareToken}.
      *
      * @return the link if {@code code} exists, is still valid, and (for redirect links)
-     *         still passes the safety check; empty otherwise
+     *         passes the safety check and atomic visit claim; empty otherwise
      */
     public Optional<ShortLink> resolveAndRecordVisit(String code) {
         return resolveAndRecordVisit(code, null, null);
@@ -275,21 +279,28 @@ public class ShortLinkService {
             return Optional.empty();
         }
         ShortLink link = found.get();
-        if (link instanceof RedirectLink redirectLink) {
-            if (!linkGuard.checkForRedirect(redirectLink.targetUrl).allowed()) {
-                activityLogRepository.save(new ActivityLog(link, EventType.SHORTLINK_BLOCKED, ipAddress, userAgent));
-                return Optional.empty();
-            }
+        if (!(link instanceof RedirectLink redirectLink)) {
+            return Optional.of(link);
         }
-        link.useCount++;
-        if (link.remainingUses != null) {
-            link.remainingUses--;
+        if (!linkGuard.checkForRedirect(redirectLink.targetUrl).allowed()) {
+            activityLogRepository.save(new ActivityLog(link, EventType.SHORTLINK_BLOCKED, ipAddress, userAgent));
+            return Optional.empty();
         }
-        shortLinkRepository.save(link);
+        LocalDate today = LocalDate.now();
+        int claimed = redirectLink.remainingUses != null
+                ? shortLinkRepository.claimLimitedRedirectVisit(redirectLink.getId(), today)
+                : shortLinkRepository.incrementRedirectUseCount(redirectLink.getId(), today);
+        if (claimed == 0) {
+            return Optional.empty();
+        }
+        redirectLink.useCount++;
+        if (redirectLink.remainingUses != null) {
+            redirectLink.remainingUses--;
+        }
         if (applicationSettingsService.isShortenerClickLoggingEnabled()) {
-            activityLogRepository.save(new ActivityLog(link, EventType.SHORTLINK_VISIT, ipAddress, userAgent));
+            activityLogRepository.save(new ActivityLog(redirectLink, EventType.SHORTLINK_VISIT, ipAddress, userAgent));
         }
-        return Optional.of(link);
+        return Optional.of(redirectLink);
     }
 
     private Upload requireUpload(String uuid) {

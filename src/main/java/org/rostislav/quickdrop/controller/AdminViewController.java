@@ -267,7 +267,7 @@ public class AdminViewController {
      * Called by the licence-acceptance modal on the settings page, not by the general
      * settings-save form.
      *
-     * @param provider one of {@code "phishing_army"}, {@code "urlhaus"}, {@code "safe_browsing"}
+     * @param provider one of {@code "phishing_army"}, {@code "urlhaus"}, {@code "safe_browsing"}, {@code "netapi"}
      * @return 200 on success, 400 if {@code provider} isn't recognised
      */
     @PostMapping("/settings/accept-reputation-terms")
@@ -322,6 +322,11 @@ public class AdminViewController {
         } catch (IllegalArgumentException ex) {
             return "invalidCron";
         }
+        String rawPublicBaseUrl = settings.getPublicBaseUrl();
+        if (rawPublicBaseUrl != null && !rawPublicBaseUrl.isBlank()
+                && ApplicationSettingsService.normalizePublicBaseUrl(rawPublicBaseUrl) == null) {
+            return "invalidPublicBaseUrl";
+        }
 
         return null;
     }
@@ -364,6 +369,7 @@ public class AdminViewController {
             case "invalidStoragePath" -> "Storage path must be a relative path under the app directory";
             case "invalidLogStoragePath" -> "Log storage path must be a relative path under the app directory";
             case "invalidCron" -> "Invalid cron expression";
+            case "invalidPublicBaseUrl" -> "Public base URL must start with http:// or https:// and include a valid host";
             default -> "Invalid settings";
         };
     }

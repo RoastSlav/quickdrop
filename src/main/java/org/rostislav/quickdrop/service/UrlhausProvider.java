@@ -5,17 +5,18 @@ import org.rostislav.quickdrop.util.AppPaths;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.restclient.RestTemplateBuilder;
 import org.springframework.stereotype.Service;
+import org.springframework.web.util.UriUtils;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Locale;
-import java.util.Map;
 
 /**
  * URL-blocklist reputation check backed by <a href="https://urlhaus.abuse.ch/">URLhaus</a>
- * (abuse.ch)'s "online" dataset — currently-active malware-distribution URLs, a few thousand
- * entries, refreshed frequently. Requires a free Auth-Key from {@code auth.abuse.ch}; fair-use,
- * non-commercial licence. Ships disabled; see
+ * (abuse.ch)'s "online" CSV export ({@code urlhaus-api.abuse.ch/v2/files/exports/<AUTH-KEY>/online.csv})
+ * — currently-active malware-distribution URLs, refreshed every 5 minutes. Requires a free Auth-Key
+ * from {@code auth.abuse.ch}; fair-use, non-commercial licence. Ships disabled; see
  * {@link ApplicationSettingsService#acceptReputationProviderTerms}.
  *
  * <p><strong>Exact URL match only, deliberately not host match.</strong> URLhaus entries
@@ -27,7 +28,10 @@ import java.util.Map;
  */
 @Service
 public class UrlhausProvider extends AbstractHashFeedProvider implements ReputationProvider {
-    private static final String FEED_URL = "https://urlhaus.abuse.ch/downloads/csv_online/";
+    private static final String EXPORT_URL_PREFIX = "https://urlhaus-api.abuse.ch/v2/files/exports/";
+    private static final String EXPORT_FILE_NAME = "/online.csv";
+    private static final String REDACTED_KEY_PLACEHOLDER = "<AUTH-KEY>";
+    private static final String LOG_FEED_URL = EXPORT_URL_PREFIX + REDACTED_KEY_PLACEHOLDER + EXPORT_FILE_NAME;
     // abuse.ch's documented floor for automated polling of this feed.
     private static final long MIN_SYNC_INTERVAL_MILLIS = 5L * 60 * 1000;
 
@@ -57,18 +61,36 @@ public class UrlhausProvider extends AbstractHashFeedProvider implements Reputat
 
     @Override
     protected String feedUrl() {
-        return FEED_URL;
+        return LOG_FEED_URL;
+    }
+
+    @Override
+    protected String requestUrl() {
+        String authKey = applicationSettingsService.getUrlhausAuthKey();
+        if (authKey == null || authKey.isBlank()) {
+            return null;
+        }
+        String encodedKey = UriUtils.encodePathSegment(authKey.trim(), StandardCharsets.UTF_8);
+        return EXPORT_URL_PREFIX + encodedKey + EXPORT_FILE_NAME;
+    }
+
+    @Override
+    protected String redactForLog(String message) {
+        if (message == null) {
+            return null;
+        }
+        String authKey = applicationSettingsService.getUrlhausAuthKey();
+        if (authKey == null || authKey.isBlank()) {
+            return message;
+        }
+        String trimmed = authKey.trim();
+        String encoded = UriUtils.encodePathSegment(trimmed, StandardCharsets.UTF_8);
+        return message.replace(encoded, REDACTED_KEY_PLACEHOLDER).replace(trimmed, REDACTED_KEY_PLACEHOLDER);
     }
 
     @Override
     protected long minSyncIntervalMillis() {
         return MIN_SYNC_INTERVAL_MILLIS;
-    }
-
-    @Override
-    protected Map<String, String> extraHeaders() {
-        String authKey = applicationSettingsService.getUrlhausAuthKey();
-        return authKey == null || authKey.isBlank() ? Map.of() : Map.of("Auth-Key", authKey);
     }
 
     @Override

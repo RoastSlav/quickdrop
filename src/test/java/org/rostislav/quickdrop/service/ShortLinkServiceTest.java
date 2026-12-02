@@ -3,13 +3,23 @@ package org.rostislav.quickdrop.service;
 import org.junit.jupiter.api.Test;
 import org.rostislav.quickdrop.entity.RedirectLink;
 import org.rostislav.quickdrop.entity.ShortLink;
+import org.rostislav.quickdrop.entity.StoredFile;
+import org.rostislav.quickdrop.entity.UploadShareLink;
+import org.rostislav.quickdrop.repository.FileRepository;
 import org.rostislav.quickdrop.repository.ShortLinkRepository;
 import org.rostislav.quickdrop.support.QuickdropIntegrationTest;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -24,6 +34,8 @@ class ShortLinkServiceTest extends QuickdropIntegrationTest {
     private ShortLinkService shortLinkService;
     @Autowired
     private ShortLinkRepository shortLinkRepository;
+    @Autowired
+    private FileRepository fileRepository;
 
     @Test
     void createRedirectLinkPersistsNormalizedAbsoluteUrl() {
@@ -130,5 +142,77 @@ class ShortLinkServiceTest extends QuickdropIntegrationTest {
         assertTrue(visited.isPresent());
         assertNull(visited.get().remainingUses);
         assertEquals(1, visited.get().useCount);
+    }
+
+    @Test
+    void resolveAndRecordVisitDoesNotConsumeUploadShareLinkUses() {
+        StoredFile file = new StoredFile();
+        file.uuid = UUID.randomUUID().toString();
+        file.name = "doc.txt";
+        file.size = 5;
+        file.uploadDate = LocalDate.now();
+        fileRepository.save(file);
+
+        UploadShareLink uploadLink = shortLinkService.createUploadLink(file.uuid, null, 1);
+
+        Optional<ShortLink> resolved = shortLinkService.resolveAndRecordVisit(uploadLink.code);
+        assertTrue(resolved.isPresent());
+        UploadShareLink reloaded = shortLinkRepository.findUploadLinkById(uploadLink.getId()).orElseThrow();
+        assertEquals(1, reloaded.remainingUses, "upload share links must only be consumed on download");
+        assertEquals(0, reloaded.useCount);
+    }
+
+    @Test
+    void resolveAndRecordVisitConcurrentOneUseLinkClaimsAtMostOnce() throws Exception {
+        // Public IP literal avoids external DNS lookups in LinkGuard so all threads race on the DB claim.
+        RedirectLink link = shortLinkService.createRedirectLink(
+                "https://93.184.216.34/single-use", null, 1, null, false, "127.0.0.1");
+
+        long successes = raceVisits(link.code, 12);
+
+        assertEquals(1, successes, "a single-use redirect link must never be redeemed more than once");
+        RedirectLink reloaded = shortLinkRepository.findRedirectLinkById(link.getId()).orElseThrow();
+        assertEquals(0, reloaded.remainingUses);
+        assertEquals(1, reloaded.useCount);
+    }
+
+    @Test
+    void resolveAndRecordVisitConcurrentMultiUseLinkRespectsLimit() throws Exception {
+        RedirectLink link = shortLinkService.createRedirectLink(
+                "https://93.184.216.34/three-uses", null, 3, null, false, "127.0.0.1");
+
+        long successes = raceVisits(link.code, 12);
+
+        assertEquals(3, successes, "a 3-use redirect link must succeed exactly 3 times under concurrency");
+        RedirectLink reloaded = shortLinkRepository.findRedirectLinkById(link.getId()).orElseThrow();
+        assertEquals(0, reloaded.remainingUses);
+        assertEquals(3, reloaded.useCount);
+    }
+
+    private long raceVisits(String code, int concurrency) throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(concurrency);
+        CountDownLatch ready = new CountDownLatch(concurrency);
+        CountDownLatch go = new CountDownLatch(1);
+        try {
+            List<Future<Boolean>> futures = new ArrayList<>();
+            for (int i = 0; i < concurrency; i++) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    go.await();
+                    return shortLinkService.resolveAndRecordVisit(code, "127.0.0.1", "test").isPresent();
+                }));
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            go.countDown();
+            long successes = 0;
+            for (Future<Boolean> future : futures) {
+                if (future.get(15, TimeUnit.SECONDS)) {
+                    successes++;
+                }
+            }
+            return successes;
+        } finally {
+            executor.shutdownNow();
+        }
     }
 }

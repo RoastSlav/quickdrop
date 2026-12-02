@@ -206,4 +206,60 @@ class ShortLinkViewControllerTest extends ControllerTestSupport {
                 .andExpect(status().isOk())
                 .andExpect(view().name("invalid-share-link"));
     }
+
+    @Test
+    void confirm_uploadShareLink_redirectsWithoutConsumingUses() throws Exception {
+        ensureAdminPasswordSet();
+        StoredFile file = createFile("limited.txt", "hi".getBytes());
+        UploadShareLink token = createShareToken(file, null, 1);
+
+        mockMvc.perform(get("/s/" + token.code + "/go"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/share/" + token.code));
+
+        assertEquals(1, shareTokenRepository.findUploadLinkById(token.getId()).orElseThrow().remainingUses,
+                "visiting /s/{code}/go for an upload share link must not decrement remainingUses");
+    }
+
+    @Test
+    @DirtiesContext
+    void confirm_recordsRequesterInfoWhenClickLoggingEnabled() throws Exception {
+        ensureAdminPasswordSet();
+        updateSettings(s -> s.setShortenerClickLoggingEnabled(true));
+        RedirectLink link = shortLinkService.createRedirectLink(
+                "https://93.184.216.34/audit-go", null, null, null, false, "127.0.0.1");
+
+        mockMvc.perform(get("/s/" + link.code + "/go")
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.42");
+                            return req;
+                        })
+                        .header("User-Agent", "QuickDropTestAgent/1.0"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("https://93.184.216.34/audit-go"));
+
+        boolean logged = activityLogRepository.findAll().stream()
+                .anyMatch(log -> log.getEventType() == org.rostislav.quickdrop.model.EventType.SHORTLINK_VISIT
+                        && "198.51.100.42".equals(log.getIpAddress())
+                        && "QuickDropTestAgent/1.0".equals(log.getUserAgent()));
+        org.junit.jupiter.api.Assertions.assertTrue(logged,
+                "expected SHORTLINK_VISIT audit log entry with requester IP and User-Agent");
+    }
+
+    @Test
+    @DirtiesContext
+    void resolve_interstitialModeNever_secondRequestShowsInvalidLink() throws Exception {
+        ensureAdminPasswordSet();
+        updateSettings(s -> s.setShortenerInterstitialMode("NEVER"));
+        RedirectLink link = shortLinkService.createRedirectLink(
+                "https://93.184.216.34/single-direct", null, 1, null, false, "127.0.0.1");
+
+        mockMvc.perform(get("/s/" + link.code))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("https://93.184.216.34/single-direct"));
+
+        mockMvc.perform(get("/s/" + link.code))
+                .andExpect(status().isOk())
+                .andExpect(view().name("invalid-share-link"));
+    }
 }

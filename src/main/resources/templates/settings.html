@@ -1060,6 +1060,23 @@
                             <div class="flex flex-col gap-4 mt-6">
 
                                 <div class="rounded-2xl p-4 flex flex-col gap-3" style="background:var(--c-surface-raised);border:1px solid var(--c-border)">
+                                    <div>
+                                        <label class="text-sm font-semibold block" for="publicBaseUrl"
+                                               th:text="#{page.settings.notifications.publicBaseUrl.title}">Public Base URL</label>
+                                        <p class="form-hint mt-0.5"
+                                           th:text="#{page.settings.notifications.publicBaseUrl.help}">Used to include clickable links in Discord and email notifications. Leave blank to omit links.</p>
+                                    </div>
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <input class="form-input flex-1 min-w-[16rem]" id="publicBaseUrl"
+                                               th:field="*{publicBaseUrl}"
+                                               th:placeholder="#{page.settings.notifications.publicBaseUrl.placeholder}"
+                                               type="url"/>
+                                        <button class="btn btn-secondary btn-sm" id="useCurrentPublicBaseUrl" type="button"
+                                                th:text="#{page.settings.notifications.publicBaseUrl.useCurrent}">Use current URL</button>
+                                    </div>
+                                </div>
+
+                                <div class="rounded-2xl p-4 flex flex-col gap-3" style="background:var(--c-surface-raised);border:1px solid var(--c-border)">
                                     <div class="flex items-start gap-3">
                                         <input id="discordWebhookEnabled"
                                                class="check-align accent-amber"
@@ -1654,6 +1671,7 @@
             defaultHomePage:          /*[[#{validation.settings.defaultHomePage}]]*/ 'Choose a valid home page.',
             appPasswordRequired:      /*[[#{validation.settings.appPasswordRequired}]]*/ 'App password is required when protection is enabled.',
             discordWebhook:           /*[[#{validation.settings.discordWebhook}]]*/ 'Enter a valid Discord webhook URL.',
+            publicBaseUrl:            /*[[#{validation.settings.publicBaseUrl}]]*/ 'Enter a valid http:// or https:// base URL.',
             emailFrom:                /*[[#{validation.settings.emailFrom}]]*/ 'Enter a valid From email.',
             emailRecipients:          /*[[#{validation.settings.emailRecipients}]]*/ 'Enter at least one recipient.',
             smtpHost:                 /*[[#{validation.settings.smtpHost}]]*/ 'SMTP host is required.',

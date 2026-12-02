@@ -60,6 +60,7 @@ public class PasteService {
     private final EncryptionService encryptionService;
     private final SessionService sessionService;
     private final AsyncFileMergeService asyncFileMergeService;
+    private final NotificationService notificationService;
     private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
 
     @Lazy
@@ -69,6 +70,7 @@ public class PasteService {
                         EncryptionService encryptionService,
                         SessionService sessionService,
                         @Lazy AsyncFileMergeService asyncFileMergeService,
+                        @Lazy NotificationService notificationService,
                         org.springframework.security.crypto.password.PasswordEncoder passwordEncoder) {
         this.pasteRepository = pasteRepository;
         this.activityLogRepository = activityLogRepository;
@@ -76,6 +78,7 @@ public class PasteService {
         this.encryptionService = encryptionService;
         this.sessionService = sessionService;
         this.asyncFileMergeService = asyncFileMergeService;
+        this.notificationService = notificationService;
         this.passwordEncoder = passwordEncoder;
     }
 
@@ -187,6 +190,7 @@ public class PasteService {
         if (saved != null) {
             activityLogRepository.save(new ActivityLog(saved, EventType.PASTE_CREATE,
                     requesterInfo.ipAddress(), requesterInfo.userAgent()));
+            notificationService.notifyFileAction(saved, EventType.PASTE_CREATE);
         }
         return saved;
     }
@@ -292,6 +296,7 @@ public class PasteService {
 
         RequesterInfo info = getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
         activityLogRepository.save(new ActivityLog(paste, EventType.PASTE_EDIT, info.ipAddress(), info.userAgent()));
+        notificationService.notifyFileAction(paste, EventType.PASTE_EDIT);
         return paste;
     }
 
@@ -333,6 +338,7 @@ public class PasteService {
         if (paste == null) return;
         RequesterInfo info = getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
         activityLogRepository.save(new ActivityLog(paste, EventType.PASTE_VIEW, info.ipAddress(), info.userAgent()));
+        notificationService.notifyFileAction(paste, EventType.PASTE_VIEW);
     }
 
     /**

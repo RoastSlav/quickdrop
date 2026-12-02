@@ -103,6 +103,12 @@ public class ApplicationSettingsEntity {
      */
     private String discordWebhookUrl;
 
+    /**
+     * Optional canonical public base URL of this instance (e.g. {@code https://drop.example.com}),
+     * without a trailing slash. Used to build clickable links in notifications.
+     */
+    private String publicBaseUrl;
+
     private boolean emailNotificationsEnabled;
 
     /**
@@ -484,6 +490,7 @@ public class ApplicationSettingsEntity {
         this.hideFromListAdminOnly = settings.isHideFromListAdminOnly();
         this.discordWebhookEnabled = settings.isDiscordWebhookEnabled();
         this.discordWebhookUrl = settings.getDiscordWebhookUrl();
+        this.publicBaseUrl = settings.getPublicBaseUrl();
         this.emailNotificationsEnabled = settings.isEmailNotificationsEnabled();
         this.emailFrom = settings.getEmailFrom();
         this.emailTo = settings.getEmailTo();
@@ -737,6 +744,14 @@ public class ApplicationSettingsEntity {
 
     public void setDiscordWebhookUrl(String discordWebhookUrl) {
         this.discordWebhookUrl = discordWebhookUrl;
+    }
+
+    public String getPublicBaseUrl() {
+        return publicBaseUrl;
+    }
+
+    public void setPublicBaseUrl(String publicBaseUrl) {
+        this.publicBaseUrl = publicBaseUrl;
     }
 
     public boolean isEmailNotificationsEnabled() {

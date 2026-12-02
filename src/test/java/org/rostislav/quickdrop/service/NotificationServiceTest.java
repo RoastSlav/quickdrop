@@ -4,15 +4,27 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.rostislav.quickdrop.entity.Paste;
 import org.rostislav.quickdrop.entity.StoredFile;
 import org.rostislav.quickdrop.entity.Upload;
 import org.rostislav.quickdrop.model.EventType;
 import org.springframework.boot.restclient.RestTemplateBuilder;
 import org.springframework.context.MessageSource;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.client.MockRestServiceServer;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withNoContent;
 
 /**
  * Plain Mockito unit tests for {@link NotificationService}. No Spring context or live
@@ -259,5 +271,254 @@ class NotificationServiceTest {
         when(settings.isDiscordWebhookEnabled()).thenReturn(true);
         when(settings.getDiscordWebhookUrl()).thenReturn("https://not-discord.example.com/hook");
         assertEventTypeReachesSwitchAndDispatches(EventType.SHARE_DOWNLOAD);
+    }
+
+    private NotificationService newMockBackedService(AtomicReference<MockRestServiceServer> serverRef) {
+        lenient().when(messageSource.getMessage(anyString(), any(), anyString(), any()))
+                .thenAnswer(inv -> inv.getArgument(2));
+        RestTemplateBuilder builder = new RestTemplateBuilder()
+                .additionalCustomizers(rt -> serverRef.set(MockRestServiceServer.bindTo(rt).build()));
+        return new NotificationService(settings, messageSource, builder);
+    }
+
+    @Test
+    void notifyFileAction_uploadWithBaseUrl_sendsRichEmbedWithFileAndHistoryLinks() throws Exception {
+        String webhook = "https://discord.com/api/webhooks/123/token";
+        when(settings.isNotifyOnUpload()).thenReturn(true);
+        when(settings.isDiscordWebhookEnabled()).thenReturn(true);
+        when(settings.getDiscordWebhookUrl()).thenReturn(webhook);
+        when(settings.getPublicBaseUrl()).thenReturn("https://drop.example.com/");
+        when(settings.getAppName()).thenReturn("MyDrop");
+
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        NotificationService service = newMockBackedService(serverRef);
+        CountDownLatch delivered = new CountDownLatch(1);
+
+        serverRef.get().expect(requestTo(webhook))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.embeds[0].url").value("https://drop.example.com/file/uuid-1"))
+                .andExpect(jsonPath("$.embeds[0].title", containsString("File uploaded")))
+                .andExpect(jsonPath("$.embeds[0].title", not(containsString("@everyone"))))
+                .andExpect(jsonPath("$.embeds[0].description", containsString("[Open file](https://drop.example.com/file/uuid-1)")))
+                .andExpect(jsonPath("$.embeds[0].description", containsString("[History](https://drop.example.com/file/history/uuid-1)")))
+                .andExpect(jsonPath("$.embeds[0].fields[0].value").value("1.50 KB"))
+                .andExpect(jsonPath("$.embeds[0].fields[1].value").value("Encrypted"))
+                .andExpect(jsonPath("$.embeds[0].footer.text").value("MyDrop"))
+                .andRespond(req -> {
+                    delivered.countDown();
+                    return withNoContent().createResponse(req);
+                });
+
+        StoredFile file = new StoredFile();
+        file.uuid = "uuid-1";
+        file.name = "@everyone_report.pdf";
+        file.size = 1536;
+        file.encrypted = true;
+
+        service.notifyFileAction(file, EventType.UPLOAD);
+
+        assertTrue(delivered.await(5, TimeUnit.SECONDS), "Discord embed should be posted asynchronously");
+        serverRef.get().verify();
+    }
+
+    @Test
+    void notifyFileAction_withoutBaseUrl_omitsEmbedUrlAndLinks() throws Exception {
+        String webhook = "https://discord.com/api/webhooks/123/token";
+        when(settings.isNotifyOnDownload()).thenReturn(true);
+        when(settings.isDiscordWebhookEnabled()).thenReturn(true);
+        when(settings.getDiscordWebhookUrl()).thenReturn(webhook);
+        when(settings.getPublicBaseUrl()).thenReturn(null);
+
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        NotificationService service = newMockBackedService(serverRef);
+        CountDownLatch delivered = new CountDownLatch(1);
+
+        serverRef.get().expect(requestTo(webhook))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.embeds[0].url").doesNotExist())
+                .andExpect(jsonPath("$.embeds[0].description").doesNotExist())
+                .andExpect(jsonPath("$.embeds[0].title").value("File downloaded — report.pdf"))
+                .andRespond(req -> {
+                    delivered.countDown();
+                    return withNoContent().createResponse(req);
+                });
+
+        service.notifyFileAction(someFile(), EventType.DOWNLOAD);
+
+        assertTrue(delivered.await(5, TimeUnit.SECONDS));
+        serverRef.get().verify();
+    }
+
+    @Test
+    void notifyFileAction_deletionLinksToDeletedAdminListInsteadOfDeadFileUrl() throws Exception {
+        String webhook = "https://discord.com/api/webhooks/123/token";
+        when(settings.isNotifyOnDeletion()).thenReturn(true);
+        when(settings.isDiscordWebhookEnabled()).thenReturn(true);
+        when(settings.getDiscordWebhookUrl()).thenReturn(webhook);
+        when(settings.getPublicBaseUrl()).thenReturn("https://drop.example.com");
+
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        NotificationService service = newMockBackedService(serverRef);
+        CountDownLatch delivered = new CountDownLatch(1);
+
+        serverRef.get().expect(requestTo(webhook))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.embeds[0].url").value("https://drop.example.com/admin/pastes?deleted=true"))
+                .andExpect(jsonPath("$.embeds[0].description", containsString("https://drop.example.com/admin/activity")))
+                .andRespond(req -> {
+                    delivered.countDown();
+                    return withNoContent().createResponse(req);
+                });
+
+        Paste paste = new Paste();
+        paste.uuid = "paste-9";
+        paste.name = "notes.md";
+        service.notifyFileAction(paste, EventType.DELETION);
+
+        assertTrue(delivered.await(5, TimeUnit.SECONDS));
+        serverRef.get().verify();
+    }
+
+    @Test
+    void notifyFileAction_shareCreateLinksToFileAndAdminLinksWithoutShareToken() throws Exception {
+        String webhook = "https://discord.com/api/webhooks/123/token";
+        when(settings.isNotifyOnShareCreate()).thenReturn(true);
+        when(settings.isDiscordWebhookEnabled()).thenReturn(true);
+        when(settings.getDiscordWebhookUrl()).thenReturn(webhook);
+        when(settings.getPublicBaseUrl()).thenReturn("https://drop.example.com");
+
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        NotificationService service = newMockBackedService(serverRef);
+        CountDownLatch delivered = new CountDownLatch(1);
+
+        serverRef.get().expect(requestTo(webhook))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.embeds[0].url").value("https://drop.example.com/file/uuid-1"))
+                .andExpect(jsonPath("$.embeds[0].description", containsString("[Manage links](https://drop.example.com/admin/links)")))
+                .andExpect(jsonPath("$.embeds[0].description", not(containsString("/share/"))))
+                .andRespond(req -> {
+                    delivered.countDown();
+                    return withNoContent().createResponse(req);
+                });
+
+        service.notifyFileAction(someFile(), EventType.SHARE_CREATE);
+
+        assertTrue(delivered.await(5, TimeUnit.SECONDS));
+        serverRef.get().verify();
+    }
+
+    @Test
+    void notifyFileAction_pasteEditLinksToPasteAndPasteHistory() throws Exception {
+        String webhook = "https://discord.com/api/webhooks/123/token";
+        when(settings.isNotifyOnPasteEdit()).thenReturn(true);
+        when(settings.isDiscordWebhookEnabled()).thenReturn(true);
+        when(settings.getDiscordWebhookUrl()).thenReturn(webhook);
+        when(settings.getPublicBaseUrl()).thenReturn("https://drop.example.com");
+
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        NotificationService service = newMockBackedService(serverRef);
+        CountDownLatch delivered = new CountDownLatch(1);
+
+        serverRef.get().expect(requestTo(webhook))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.embeds[0].url").value("https://drop.example.com/file/paste-1"))
+                .andExpect(jsonPath("$.embeds[0].description", containsString("[Open paste](https://drop.example.com/file/paste-1)")))
+                .andExpect(jsonPath("$.embeds[0].description", containsString("[History](https://drop.example.com/admin/pastes/paste-1/history)")))
+                .andRespond(req -> {
+                    delivered.countDown();
+                    return withNoContent().createResponse(req);
+                });
+
+        Paste paste = new Paste();
+        paste.uuid = "paste-1";
+        paste.name = "snippet.txt";
+        paste.size = 512;
+        service.notifyFileAction(paste, EventType.PASTE_EDIT);
+
+        assertTrue(delivered.await(5, TimeUnit.SECONDS));
+        serverRef.get().verify();
+    }
+
+    @Test
+    void notifySystemEvent_storageDownWithBaseUrl_linksToAdminDashboardAndSettings() throws Exception {
+        String webhook = "https://discord.com/api/webhooks/123/token";
+        when(settings.isNotifyOnStorageDown()).thenReturn(true);
+        when(settings.isDiscordWebhookEnabled()).thenReturn(true);
+        when(settings.getDiscordWebhookUrl()).thenReturn(webhook);
+        when(settings.getPublicBaseUrl()).thenReturn("https://drop.example.com");
+
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        NotificationService service = newMockBackedService(serverRef);
+        CountDownLatch delivered = new CountDownLatch(1);
+
+        serverRef.get().expect(requestTo(webhook))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.embeds[0].url").value("https://drop.example.com/admin/dashboard"))
+                .andExpect(jsonPath("$.embeds[0].description", containsString("[Settings](https://drop.example.com/admin/settings)")))
+                .andRespond(req -> {
+                    delivered.countDown();
+                    return withNoContent().createResponse(req);
+                });
+
+        service.notifySystemEvent(EventType.STORAGE_BACKEND_DOWN);
+
+        assertTrue(delivered.await(5, TimeUnit.SECONDS));
+        serverRef.get().verify();
+    }
+
+    @Test
+    void flushPending_batchedDiscordEmbedIncludesClickableLinksAndChunksLongBatches() {
+        String webhook = "https://discord.com/api/webhooks/123/token";
+        when(settings.isNotifyOnUpload()).thenReturn(true);
+        when(settings.isDiscordWebhookEnabled()).thenReturn(true);
+        when(settings.getDiscordWebhookUrl()).thenReturn(webhook);
+        when(settings.isNotificationBatchEnabled()).thenReturn(true);
+        when(settings.getNotificationBatchMinutes()).thenReturn(15);
+        when(settings.getPublicBaseUrl()).thenReturn("https://drop.example.com");
+
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        NotificationService service = newMockBackedService(serverRef);
+
+        // Queue enough entries to exceed one 3800-char embed chunk so chunking is exercised.
+        for (int i = 0; i < 60; i++) {
+            StoredFile f = new StoredFile();
+            f.uuid = "uuid-" + i;
+            f.name = "very-long-filename-for-batch-chunking-verification-" + i + ".tar.gz";
+            f.size = 2048;
+            service.notifyFileAction(f, EventType.UPLOAD);
+        }
+
+        serverRef.get().expect(requestTo(webhook))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.embeds[0].url").value("https://drop.example.com/admin/activity"))
+                .andExpect(jsonPath("$.embeds[0].description", containsString("](https://drop.example.com/file/uuid-0)")))
+                .andExpect(jsonPath("$.embeds[1].title", containsString("(2/")))
+                .andRespond(withNoContent());
+
+        service.flushPending(true, false);
+
+        serverRef.get().verify();
+    }
+
+    @Test
+    void sendTestDiscord_sendsEmbedWithSettingsLinkWhenBaseUrlConfigured() {
+        String webhook = "https://discord.com/api/webhooks/123/token";
+        when(settings.getDiscordWebhookUrl()).thenReturn(webhook);
+        when(settings.getPublicBaseUrl()).thenReturn("https://drop.example.com");
+
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        NotificationService service = newMockBackedService(serverRef);
+
+        serverRef.get().expect(requestTo(webhook))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.embeds[0].url").value("https://drop.example.com/admin/settings"))
+                .andExpect(jsonPath("$.embeds[0].description", containsString("[Open Settings](https://drop.example.com/admin/settings)")))
+                .andRespond(withNoContent());
+
+        NotificationService.NotificationTestResult result = service.sendTestDiscord();
+
+        assertTrue(result.success());
+        serverRef.get().verify();
     }
 }

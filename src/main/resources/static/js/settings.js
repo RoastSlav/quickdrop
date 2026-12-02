@@ -447,6 +447,7 @@ function validateSettingsForm() {
 
     const discordEnabled = document.getElementById("discordWebhookEnabled");
     const discordUrl = document.getElementById("discordWebhookUrl");
+    const publicBaseUrl = document.getElementById("publicBaseUrl");
 
     const emailEnabled = document.getElementById("emailNotificationsEnabled");
     const emailFrom = document.getElementById("emailFrom");
@@ -462,7 +463,7 @@ function validateSettingsForm() {
     [
         maxFileSize, maxFileLife, fileStoragePath, fileDeletionCron,
         sessionLifeTime, maxPreviewSizeBytes, defaultHomePage,
-        appPassword, discordUrl, emailFrom, emailTo, smtpHost, smtpPort, batchMinutes,
+        appPassword, discordUrl, publicBaseUrl, emailFrom, emailTo, smtpHost, smtpPort, batchMinutes,
     ].forEach((el) => markValidity(el, ""));
 
     const maxSizeVal = parsePositiveNumber(maxFileSize?.value);
@@ -526,6 +527,23 @@ function validateSettingsForm() {
         if (!urlVal || !(urlVal.startsWith("http://") || urlVal.startsWith("https://"))) {
             markValidity(discordUrl, sv('discordWebhook', 'Enter a valid Discord webhook URL.'));
             firstInvalid = firstInvalid || discordUrl;
+        }
+    }
+
+    const baseUrlVal = publicBaseUrl?.value.trim();
+    if (baseUrlVal) {
+        let validBase = false;
+        try {
+            const parsed = new URL(baseUrlVal);
+            validBase = (parsed.protocol === "http:" || parsed.protocol === "https:")
+                && Boolean(parsed.hostname)
+                && !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
+        } catch (e) {
+            validBase = false;
+        }
+        if (!validBase) {
+            markValidity(publicBaseUrl, sv('publicBaseUrl', 'Enter a valid http:// or https:// base URL.'));
+            firstInvalid = firstInvalid || publicBaseUrl;
         }
     }
 
@@ -832,6 +850,19 @@ document.addEventListener("DOMContentLoaded", function () {
     if (appPassword) {
         appPassword.addEventListener("input", () => markValidity(appPassword, ""));
     }
+
+    const publicBaseUrlInput = document.getElementById("publicBaseUrl");
+    if (publicBaseUrlInput) {
+        publicBaseUrlInput.addEventListener("input", () => markValidity(publicBaseUrlInput, ""));
+    }
+    document
+        .getElementById("useCurrentPublicBaseUrl")
+        ?.addEventListener("click", () => {
+            if (!publicBaseUrlInput) return;
+            publicBaseUrlInput.value = window.location.origin;
+            publicBaseUrlInput.dispatchEvent(new Event("input", {bubbles: true}));
+            markValidity(publicBaseUrlInput, "");
+        });
 
     document
         .getElementById("testDiscord")

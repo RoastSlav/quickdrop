@@ -472,4 +472,39 @@ class ApplicationSettingsServiceTest extends QuickdropIntegrationTest {
             resetReputationState();
         }
     }
+
+    @Test
+    void normalizePublicBaseUrlValidatesAndStripsTrailingSlashes() {
+        assertEquals("", ApplicationSettingsService.normalizePublicBaseUrl(null));
+        assertEquals("", ApplicationSettingsService.normalizePublicBaseUrl("   "));
+        assertEquals("https://drop.example.com", ApplicationSettingsService.normalizePublicBaseUrl("  https://drop.example.com///  "));
+        assertEquals("http://localhost:8080", ApplicationSettingsService.normalizePublicBaseUrl("http://localhost:8080/"));
+        assertNull(ApplicationSettingsService.normalizePublicBaseUrl("ftp://drop.example.com"));
+        assertNull(ApplicationSettingsService.normalizePublicBaseUrl("javascript:alert(1)"));
+        assertNull(ApplicationSettingsService.normalizePublicBaseUrl("https://user:pass@drop.example.com"));
+        assertNull(ApplicationSettingsService.normalizePublicBaseUrl("https://drop.example.com?foo=bar"));
+        assertNull(ApplicationSettingsService.normalizePublicBaseUrl("drop.example.com"));
+    }
+
+    @Test
+    void updateApplicationSettingsPersistsNormalizedPublicBaseUrlAndAllowsClearing() {
+        ApplicationSettingsViewModel vm = new ApplicationSettingsViewModel(applicationSettingsService.getApplicationSettings());
+        try {
+            vm.setPublicBaseUrl("https://drop.example.com/");
+            applicationSettingsService.updateApplicationSettings(vm, null, null, false);
+            assertEquals("https://drop.example.com", applicationSettingsService.getPublicBaseUrl());
+
+            vm.setPublicBaseUrl("   ");
+            applicationSettingsService.updateApplicationSettings(vm, null, null, false);
+            assertNull(applicationSettingsService.getPublicBaseUrl());
+        } finally {
+            ApplicationSettingsEntity entity = applicationSettingsRepository.findById(1L).orElseThrow();
+            entity.setPublicBaseUrl(null);
+            applicationSettingsRepository.save(entity);
+            var cache = cacheManager.getCache("applicationSettings");
+            if (cache != null) {
+                cache.clear();
+            }
+        }
+    }
 }

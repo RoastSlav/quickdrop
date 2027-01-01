@@ -19,6 +19,7 @@ import org.springframework.security.config.annotation.web.configuration.EnableWe
 import org.springframework.security.config.annotation.web.configurers.HeadersConfigurer;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.security.crypto.bcrypt.BCrypt;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -26,6 +27,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory;
 import org.springframework.boot.web.server.WebServerFactoryCustomizer;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.context.SecurityContextHolderFilter;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.*;
 import org.springframework.security.web.header.writers.ContentSecurityPolicyHeaderWriter;
@@ -164,6 +166,7 @@ public class SecurityConfig {
         // deep in the page, so the cookie silently never gets set and CSRF validation then
         // 403s every state-changing request. Force eager resolution up front instead.
         .addFilterAfter(new CsrfCookieFilter(), CsrfFilter.class)
+        .addFilterAfter(new StaleAppLoginFilter(applicationSettingsService), SecurityContextHolderFilter.class)
         .addFilterBefore(new AppPasswordRateLimitFilter(applicationSettingsService, PASSWORD_LOGIN_PATH),
                 UsernamePasswordAuthenticationFilter.class);
 
@@ -224,9 +227,10 @@ public class SecurityConfig {
             @Override
             public Authentication authenticate(Authentication authentication) throws AuthenticationException {
                 String providedPassword = (String) authentication.getCredentials();
-                if (providedPassword != null && BCrypt.checkpw(providedPassword, applicationSettingsService.getAppPasswordHash())) {
+                String passwordHash = applicationSettingsService.getAppPasswordHash();
+                if (providedPassword != null && BCrypt.checkpw(providedPassword, passwordHash)) {
                     logger.info("Valid login - {}", authentication.getDetails());
-                    return new UsernamePasswordAuthenticationToken("appUser", providedPassword, List.of());
+                    return new UsernamePasswordAuthenticationToken(new AppPasswordLogin(passwordHash), providedPassword, List.of());
                 } else {
                     logger.warn("Invalid password provided - {}", authentication.getDetails());
                     throw new BadCredentialsException("Invalid password");
@@ -243,6 +247,26 @@ public class SecurityConfig {
     @Bean
     public PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
+    }
+
+    /** Signs out, before authorization, any login whose app password has since been changed. */
+    private static final class StaleAppLoginFilter extends OncePerRequestFilter {
+        private final ApplicationSettingsService applicationSettingsService;
+
+        private StaleAppLoginFilter(ApplicationSettingsService applicationSettingsService) {
+            this.applicationSettingsService = applicationSettingsService;
+        }
+
+        @Override
+        protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
+                throws ServletException, IOException {
+            Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+            if (authentication != null && authentication.getPrincipal() instanceof AppPasswordLogin login
+                    && !login.passwordHash().equals(applicationSettingsService.getAppPasswordHash())) {
+                SecurityContextHolder.clearContext();
+            }
+            filterChain.doFilter(request, response);
+        }
     }
 
     /**

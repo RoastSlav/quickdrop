@@ -6,7 +6,6 @@ import org.rostislav.quickdrop.entity.UploadShareLink;
 import org.rostislav.quickdrop.model.EventType;
 import org.rostislav.quickdrop.repository.ActivityLogRepository;
 import org.rostislav.quickdrop.repository.ShortLinkRepository;
-import org.rostislav.quickdrop.repository.UploadRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -20,7 +19,7 @@ import java.util.List;
  * <p>{@link ScheduleService} scheduled methods are invoked directly by the Spring
  * scheduler and therefore bypass the AOP proxy — any {@code @Transactional} annotation
  * placed on them is silently ignored. By delegating DB-heavy work to this helper bean,
- * Spring's proxy wraps each public method in a real transaction.
+ * Spring's proxy wraps its {@code @Transactional} methods in a real transaction.
  */
 @Service
 public class ScheduleTransactionHelper {
@@ -28,30 +27,23 @@ public class ScheduleTransactionHelper {
 
     private final FileLifecycleService fileLifecycleService;
     private final ShortLinkRepository shortLinkRepository;
-    private final UploadRepository uploadRepository;
     private final ActivityLogRepository activityLogRepository;
 
     public ScheduleTransactionHelper(FileLifecycleService fileLifecycleService,
                                      ShortLinkRepository shortLinkRepository,
-                                     UploadRepository uploadRepository,
                                      ActivityLogRepository activityLogRepository) {
         this.fileLifecycleService = fileLifecycleService;
         this.shortLinkRepository = shortLinkRepository;
-        this.uploadRepository = uploadRepository;
         this.activityLogRepository = activityLogRepository;
     }
 
-    @Transactional
+    /** Deliberately not transactional: each record commits on its own. */
     public void softDeleteByUuids(List<String> uuids) {
         for (String uuid : uuids) {
             fileLifecycleService.removeFileFromDatabase(uuid);
         }
     }
 
-    /**
-     * DB rows are deleted first so a crash right after this call leaves orphaned sidecars
-     * (cleaned up by the daily orphan scan) rather than dangling token records.
-     */
     @Transactional
     public void deleteExpiredShareTokens(List<UploadShareLink> tokens) {
         shortLinkRepository.deleteAll(tokens);
@@ -66,11 +58,5 @@ public class ScheduleTransactionHelper {
     public void deleteExpiredRedirectLinks(List<RedirectLink> links) {
         links.forEach(link -> activityLogRepository.save(new ActivityLog(link, EventType.SHORTLINK_EXPIRE, null, null)));
         shortLinkRepository.deleteAll(links);
-    }
-
-    @Transactional
-    public void deleteFilesAndHistory(List<Long> ids) {
-        ids.forEach(id -> uploadRepository.findById(id)
-                .ifPresent(upload -> fileLifecycleService.removeFileFromDatabase(upload.uuid)));
     }
 }

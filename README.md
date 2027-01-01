@@ -161,8 +161,9 @@ without a restart.
 
 - Optional site-wide application password.
 - Separate BCrypt-verified admin password, set through a first-run setup flow.
-- Rate limiting: 10 requests per 60-second window per client address on the file-password, admin-password, share,
-  share-download, link-creation and `/s/{code}` endpoints; over the limit returns HTTP 429 with `Retry-After: 60`.
+- Rate limiting: 10 requests per 60-second window per client address (per /64 for IPv6) on the app-password,
+  file-password, admin-password, share, share-download, link-creation and `/s/{code}` endpoints, and on share-link
+  creation for encrypted files; over the limit returns HTTP 429 with `Retry-After: 60`.
 - Cookie-based CSRF protection on state-changing requests; session cookies are `HttpOnly` and
   `SameSite=Strict`. Both cookies get the `Secure` flag when behind a reverse proxy — see
   [Running behind a reverse proxy](#running-behind-a-reverse-proxy).
@@ -294,6 +295,30 @@ example.com {
 
 Caddy sets `X-Forwarded-Proto`/`X-Forwarded-For` automatically for `reverse_proxy`; the
 `header_up` lines above are shown for clarity, not strictly required.
+
+**Client IP address.** With Trust reverse proxy headers on, QuickDrop uses the last `X-Forwarded-For` entry, the one
+written by the proxy directly in front of it, for rate limiting and the activity log. That proxy must set or append the
+header; one that only sends `X-Real-IP` must also remove any `X-Forwarded-For` received from the client.
+
+**More than one proxy** (a CDN or load balancer in front of nginx, for example): the last entry is then the outer
+proxy's address, so all its visitors share one rate limit. Have the proxy next to QuickDrop work out the real client
+address, trusting only the outer proxy's addresses, and send that alone:
+
+```nginx
+# nginx: replace 203.0.113.0/24 with the outer proxy's address range(s)
+set_real_ip_from 203.0.113.0/24;
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    # plus the other proxy_set_header lines above
+}
+```
+
+In Caddy, list the outer proxy in the `trusted_proxies` server option, enable `trusted_proxies_strict`, and use
+`header_up X-Forwarded-For {client_ip}`.
 
 **Option 2 — force it unconditionally.** If your proxy doesn't (or can't) send
 `X-Forwarded-Proto`, turn on **Force cookies to Secure** in Admin → Settings

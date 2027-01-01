@@ -391,7 +391,7 @@ class FileLifecycleServiceTest extends QuickdropIntegrationTest {
     @Test
     void mutationsEvictThePublicFilesCache() {
         StoredFile file = persistPlainFile(UUID.randomUUID().toString());
-        String cacheKey = "page:0:size:10:q:";
+        String cacheKey = "page:0:size:10";
 
         fileQueryService.getVisibleFiles(PageRequest.of(0, 10), null);
         Cache publicFiles = cacheManager.getCache("publicFiles");

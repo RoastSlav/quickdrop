@@ -237,14 +237,9 @@ public class FileViewController {
         // History exposes every visitor's IP address and user agent, so unlike view/download
         // it must never be world-readable just because the file itself has no password --
         // it always needs either a validated file-session token or an admin session.
-        boolean hasPassword = fileEntity.passwordHash != null && !fileEntity.passwordHash.isBlank();
-        if (!sessionService.hasValidAdminSession(request)) {
-            if (!hasPassword) {
-                return "redirect:/admin/password";
-            }
-            if (!fileQueryService.isAuthorizedForFile(uuid, request)) {
-                return REDIRECT_FILE_PASSWORD_PREFIX + uuid;
-            }
+        if (!fileQueryService.hasOwnerAccess(fileEntity, request)) {
+            boolean hasPassword = fileEntity.passwordHash != null && !fileEntity.passwordHash.isBlank();
+            return hasPassword ? REDIRECT_FILE_PASSWORD_PREFIX + uuid : "redirect:/admin/password";
         }
 
         long totalDownloads = analyticsService.getTotalDownloadsByFile(uuid);
@@ -277,6 +272,7 @@ public class FileViewController {
                                 RedirectAttributes redirectAttributes) {
         if (fileQueryService.checkFilePassword(uuid, password)) {
             String fileSessionToken = sessionService.addFileSessionToken(UUID.randomUUID().toString(), password, uuid);
+            SessionService.rotateSessionId(request);
             request.getSession().setAttribute(SessionService.FILE_SESSION_TOKEN_ATTR, fileSessionToken);
             logger.info("Token has been added to the session for file UUID: {}", uuid);
             return editMode ? "redirect:/file/paste/edit/" + uuid : REDIRECT_FILE_PREFIX + uuid;
@@ -295,7 +291,9 @@ public class FileViewController {
                                Model model) {
         model.addAttribute("uuid", uuid);
         model.addAttribute("editMode", editMode);
-        fileQueryService.getFile(uuid).ifPresent(f -> model.addAttribute("fileName", f.name));
+        fileQueryService.getFile(uuid)
+                .filter(f -> !f.deleted)
+                .ifPresent(f -> model.addAttribute("fileName", f.name));
         return "file-password";
     }
 

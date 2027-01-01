@@ -56,6 +56,7 @@ public class FileLifecycleService {
     private final FileDownloadService fileDownloadService;
     private final PasswordEncoder passwordEncoder;
     private final StorageService storageService;
+    private final FileQueryService fileQueryService;
     private final TransactionTemplate transactionTemplate;
 
     public FileLifecycleService(UploadRepository uploadRepository,
@@ -67,6 +68,7 @@ public class FileLifecycleService {
                                 FileDownloadService fileDownloadService,
                                 PasswordEncoder passwordEncoder,
                                 StorageService storageService,
+                                FileQueryService fileQueryService,
                                 TransactionTemplate transactionTemplate) {
         this.uploadRepository = uploadRepository;
         this.activityLogRepository = activityLogRepository;
@@ -77,6 +79,7 @@ public class FileLifecycleService {
         this.fileDownloadService = fileDownloadService;
         this.passwordEncoder = passwordEncoder;
         this.storageService = storageService;
+        this.fileQueryService = fileQueryService;
         this.transactionTemplate = transactionTemplate;
     }
 
@@ -214,8 +217,8 @@ public class FileLifecycleService {
             return;
         }
         Upload upload = referenceById.get();
-        if (!canMutateNoPasswordUpload(upload, request)) {
-            logger.info("Extend blocked (no credential for a no-password upload) for UUID: {}", uuid);
+        if (!canMutate(upload, request)) {
+            logger.info("Extend blocked (no owner access) for UUID: {}", uuid);
             return;
         }
         upload.uploadDate = LocalDate.now();
@@ -238,8 +241,8 @@ public class FileLifecycleService {
             logger.info("Hide toggle blocked (admin only) for UUID: {}", uuid);
             return upload;
         }
-        if (!canMutateNoPasswordUpload(upload, request)) {
-            logger.info("Hide toggle blocked (no credential for a no-password upload) for UUID: {}", uuid);
+        if (!canMutate(upload, request)) {
+            logger.info("Hide toggle blocked (no owner access) for UUID: {}", uuid);
             return upload;
         }
 
@@ -249,21 +252,8 @@ public class FileLifecycleService {
         return upload;
     }
 
-    /**
-     * For a no-password upload, only an admin session may mutate it (extend/keep/hide) —
-     * there's no credential to check otherwise. Matches the same "no password = no owner
-     * proof" precedent as {@link org.rostislav.quickdrop.controller.FileViewController}'s
-     * delete check and {@link FileQueryService#isAuthorizedToEdit}.
-     *
-     * <p>Password-protected uploads always return {@code true} here: {@link
-     * org.rostislav.quickdrop.interceptor.FilePasswordInterceptor} already gated the request
-     * for a valid file-session token before the controller ran.
-     */
-    private boolean canMutateNoPasswordUpload(Upload upload, HttpServletRequest request) {
-        if (upload.passwordHash != null && !upload.passwordHash.isBlank()) {
-            return true;
-        }
-        return request != null && sessionService.hasValidAdminSession(request);
+    private boolean canMutate(Upload upload, HttpServletRequest request) {
+        return request != null && fileQueryService.hasOwnerAccess(upload, request);
     }
 
     /**
@@ -288,8 +278,8 @@ public class FileLifecycleService {
             logger.info("Keep indefinitely change blocked (admin only) for UUID: {}", uuid);
             return referenceById.get();
         }
-        if (!canMutateNoPasswordUpload(referenceById.get(), request)) {
-            logger.info("Keep indefinitely change blocked (no credential for a no-password upload) for UUID: {}", uuid);
+        if (!canMutate(referenceById.get(), request)) {
+            logger.info("Keep indefinitely change blocked (no owner access) for UUID: {}", uuid);
             return referenceById.get();
         }
 

@@ -12,6 +12,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -410,33 +413,36 @@ public class FileRestController {
         try {
             Optional<UploadShareLink> shareTokenEntity = fileQueryService.getShareTokenEntityByToken(token);
             if (shareTokenEntity.isEmpty() || !validateShareToken(shareTokenEntity.get())) {
-                return ResponseEntity.status(HttpStatus.FOUND)
-                        .location(URI.create("/share/" + token))
-                        .build();
+                return redirectToSharePage(token);
             }
 
             UploadShareLink tokenEntity = shareTokenEntity.get();
             if (!tokenEntity.sidecarReady) {
                 return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
             }
-            Upload fileEntity = tokenEntity.upload;
-            StreamingResponseBody responseBody = fileDownloadService.streamFileByShareToken(tokenEntity, request);
+            ResponseEntity.BodyBuilder response = ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                            .filename(tokenEntity.upload.name, StandardCharsets.UTF_8).build().toString())
+                    .header(HttpHeaders.CONTENT_TYPE, "application/octet-stream");
 
-            if (responseBody == null) {
-                return ResponseEntity.status(HttpStatus.FOUND)
-                        .location(URI.create("/share/" + token))
-                        .build();
+            if (HttpMethod.HEAD.matches(request.getMethod())) {
+                return fileDownloadService.isShareDownloadAvailable(tokenEntity, request)
+                        ? response.build()
+                        : redirectToSharePage(token);
             }
 
-            return ok()
-                    .header("Content-Disposition", "attachment; filename=\""
-                            + URLEncoder.encode(fileEntity.name, StandardCharsets.UTF_8) + "\"")
-                    .header("Content-Type", "application/octet-stream")
-                    .body(responseBody);
+            StreamingResponseBody responseBody = fileDownloadService.streamFileByShareToken(tokenEntity, request);
+            return responseBody == null ? redirectToSharePage(token) : response.body(responseBody);
         } catch (IllegalArgumentException e) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
+    }
+
+    private ResponseEntity<StreamingResponseBody> redirectToSharePage(String token) {
+        return ResponseEntity.status(HttpStatus.FOUND)
+                .location(URI.create("/share/" + token))
+                .build();
     }
 }

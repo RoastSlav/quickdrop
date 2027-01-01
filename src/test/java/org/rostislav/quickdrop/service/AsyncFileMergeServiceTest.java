@@ -18,6 +18,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Arrays;
@@ -81,6 +83,18 @@ class AsyncFileMergeServiceTest extends QuickdropIntegrationTest {
             status = asyncFileMergeService.getUploadStatus(uploadId).status();
         }
         return status;
+    }
+
+    @Test
+    void chunksLeftByAnEarlierRunAreDeletedAtStartup() throws Exception {
+        Path staging = Files.createDirectories(storageDir.resolve(".upload-chunks"));
+        Path leftover = Files.writeString(staging.resolve(UUID.randomUUID() + "_chunk_0_" + UUID.randomUUID()), "AAA");
+        Path unrelated = Files.writeString(staging.resolve("notes.txt"), "keep");
+
+        asyncFileMergeService.deleteLeftoverChunks();
+
+        assertFalse(Files.exists(leftover));
+        assertTrue(Files.exists(unrelated));
     }
 
     @Test

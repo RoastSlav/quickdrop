@@ -23,6 +23,8 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ScheduledFuture;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Manages scheduled tasks for file lifecycle management.
@@ -46,6 +48,7 @@ import java.util.concurrent.ScheduledFuture;
 @Service
 public class ScheduleService {
     private static final Logger logger = LoggerFactory.getLogger(ScheduleService.class);
+    private static final Pattern SHARE_SIDECAR_KEY = Pattern.compile("([^/]+)-share-([^/]+)");
     private final UploadRepository uploadRepository;
     private final FileLifecycleService fileLifecycleService;
     private final FileQueryService fileQueryService;
@@ -176,7 +179,7 @@ public class ScheduleService {
      * Soft-deletes records for uploads whose physical file no longer exists on disk
      * (e.g. the file was removed manually from the filesystem), then removes any
      * {@code {uuid}-decrypted} sidecar files whose share tokens have all expired or
-     * been exhausted.
+     * been exhausted, and {@code {uuid}-share-{code}} sidecars whose link no longer exists.
      *
      * <p>Only non-deleted records are scanned; uploads that were already soft-deleted
      * legitimately have no file on disk and are skipped.
@@ -238,6 +241,23 @@ public class ScheduleService {
             // Delegate to the helper so each removeFileFromDatabase call is wrapped in a transaction.
             scheduleTransactionHelper.softDeleteByUuids(uuidsToRemove);
             logger.info("Removed {} database records for missing files", uuidsToRemove.size());
+        }
+
+        deleteOrphanedShareSidecars();
+    }
+
+    private void deleteOrphanedShareSidecars() {
+        // Empty suffix lists everything: share keys end in the link code
+        for (String key : storageService.listKeySuffix("")) {
+            Matcher matcher = SHARE_SIDECAR_KEY.matcher(key);
+            // A link is saved before its sidecar is written, so one still being written has a link.
+            // Uploads this database never held may belong to another instance on the same storage.
+            if (matcher.matches()
+                    && !shortLinkRepository.existsByShareToken(matcher.group(2))
+                    && uploadRepository.findByUUID(matcher.group(1)).isPresent()) {
+                storageService.delete(key);
+                logger.info("Deleted orphaned share sidecar: {}", key);
+            }
         }
     }
 

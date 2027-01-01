@@ -38,6 +38,22 @@ class ShortLinkServiceTest extends QuickdropIntegrationTest {
     private FileRepository fileRepository;
 
     @Test
+    void createUploadLinkReusesOneOfSeveralUnlimitedLinks() {
+        StoredFile file = new StoredFile();
+        file.uuid = UUID.randomUUID().toString();
+        file.name = "twice.txt";
+        file.size = 1;
+        fileRepository.save(file);
+        shortLinkRepository.save(new UploadShareLink("twinA001", file, null, null));
+        shortLinkRepository.save(new UploadShareLink("twinB001", file, null, null));
+
+        UploadShareLink link = shortLinkService.createUploadLink(file.uuid, null, null);
+
+        assertEquals("twinA001", link.code);
+        assertEquals(2, shortLinkRepository.findAllByFile(file).size());
+    }
+
+    @Test
     void createRedirectLinkPersistsNormalizedAbsoluteUrl() {
         RedirectLink link = shortLinkService.createRedirectLink(
                 "example.com/page", null, null, null, false, "127.0.0.1");

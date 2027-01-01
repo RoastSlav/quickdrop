@@ -13,6 +13,7 @@ import org.rostislav.quickdrop.repository.ShortLinkRepository;
 import org.rostislav.quickdrop.repository.UploadRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -35,7 +36,7 @@ import static org.rostislav.quickdrop.util.FileUtils.validateShareToken;
  * live directly on this service since there was no pre-existing caller to preserve.
  */
 @Service
-public class ShortLinkService {
+public class ShortLinkService implements SmartInitializingSingleton {
     private static final Logger logger = LoggerFactory.getLogger(ShortLinkService.class);
 
     private final ShortLinkRepository shortLinkRepository;
@@ -69,6 +70,25 @@ public class ShortLinkService {
         this.linkGuard = linkGuard;
         this.applicationSettingsService = applicationSettingsService;
         this.activityLogRepository = activityLogRepository;
+    }
+
+    /**
+     * Removes links whose sidecar was still being encrypted when the application stopped: the
+     * share key only lived in memory, so they can't be resumed. Runs before the web server
+     * accepts requests, so no encryption of this process can be in flight.
+     */
+    @Override
+    public void afterSingletonsInstantiated() {
+        for (UploadShareLink link : shortLinkRepository.findUnreadyLinks()) {
+            shortLinkRepository.delete(link);
+            try {
+                fileDownloadService.deleteShareSidecar(link);
+            } catch (RuntimeException e) {
+                // An unreachable backend must not stop startup; the daily sweep retries
+                logger.warn("Failed to delete sidecar of unfinished share link {}", link.code, e);
+            }
+            logger.info("Removed unfinished share link {}", link.code);
+        }
     }
 
     /**
@@ -144,7 +164,7 @@ public class ShortLinkService {
     }
 
     /**
-     * Revokes the upload-share link with the given id: removes the link record, then
+     * Revokes the upload-share link with the given id: removes the link record and
      * deletes its sidecar file (if present).
      *
      * @return the upload the link pointed at, so the caller can write an audit log entry —
@@ -152,6 +172,7 @@ public class ShortLinkService {
      */
     public Optional<Upload> revokeUploadLink(Long id) {
         return shortLinkRepository.findUploadLinkById(id).map(link -> {
+            // Row first, so an encryption finishing now sees the link is gone
             shortLinkRepository.delete(link);
             fileDownloadService.deleteShareSidecar(link);
             logger.info("Share link {} revoked by admin", link.code);

@@ -205,6 +205,39 @@ class ScheduleServiceTest extends QuickdropIntegrationTest {
     }
 
     @Test
+    void cleanDatabaseFromDeletedFilesDeletesOnlyShareSidecarsWithoutALink() throws Exception {
+        StoredFile file = persistFile(LocalDate.now(), false);
+        write(file.uuid);
+        UploadShareLink ready = new UploadShareLink("sweepReady", file, null, null);
+        ready.shareKeyHash = "hash";
+        UploadShareLink pending = new UploadShareLink("sweepPending", file, null, null);
+        pending.shareKeyHash = "hash";
+        pending.sidecarReady = false;
+        shareTokenRepository.save(ready);
+        shareTokenRepository.save(pending);
+        String orphan = file.uuid + "-share-sweepGone";
+        String unknownUpload = UUID.randomUUID() + "-share-sweepOther";
+        write(orphan);
+        write(unknownUpload);
+        write(file.uuid + "-share-sweepReady");
+        write(file.uuid + "-share-sweepPending");
+
+        scheduleService.cleanDatabaseFromDeletedFiles();
+
+        assertFalse(storageService.exists(orphan));
+        assertTrue(storageService.exists(file.uuid + "-share-sweepReady"));
+        assertTrue(storageService.exists(file.uuid + "-share-sweepPending"));
+        assertTrue(storageService.exists(unknownUpload), "a sidecar of an upload this database never held is left alone");
+        assertTrue(storageService.exists(file.uuid));
+    }
+
+    private void write(String key) throws IOException {
+        try (var out = storageService.getOutputStream(key)) {
+            out.write("content".getBytes());
+        }
+    }
+
+    @Test
     void cleanShortLinksRemovesExpiredAndExhaustedTokensButKeepsValidOnes() {
         StoredFile file = persistFile(LocalDate.now(), false);
 

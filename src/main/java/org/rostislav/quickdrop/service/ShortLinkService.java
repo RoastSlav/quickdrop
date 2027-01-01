@@ -274,17 +274,9 @@ public class ShortLinkService {
      * @param userAgent requester User-Agent for the audit log; may be {@code null}
      */
     public Optional<ShortLink> resolveAndRecordVisit(String code, String ipAddress, String userAgent) {
-        Optional<ShortLink> found = shortLinkRepository.findByCode(code);
-        if (found.isEmpty() || !validateShareToken(found.get())) {
-            return Optional.empty();
-        }
-        ShortLink link = found.get();
-        if (!(link instanceof RedirectLink redirectLink)) {
-            return Optional.of(link);
-        }
-        if (!linkGuard.checkForRedirect(redirectLink.targetUrl).allowed()) {
-            activityLogRepository.save(new ActivityLog(link, EventType.SHORTLINK_BLOCKED, ipAddress, userAgent));
-            return Optional.empty();
+        Optional<ShortLink> found = resolveWithoutRecordingVisit(code, ipAddress, userAgent);
+        if (found.isEmpty() || !(found.get() instanceof RedirectLink redirectLink)) {
+            return found;
         }
         LocalDate today = LocalDate.now();
         int claimed = redirectLink.remainingUses != null
@@ -301,6 +293,23 @@ public class ShortLinkService {
             activityLogRepository.save(new ActivityLog(redirectLink, EventType.SHORTLINK_VISIT, ipAddress, userAgent));
         }
         return Optional.of(redirectLink);
+    }
+
+    /**
+     * The checks of {@link #resolveAndRecordVisit(String, String, String)} without consuming a
+     * use or counting a visit. A blocked destination is still logged.
+     */
+    public Optional<ShortLink> resolveWithoutRecordingVisit(String code, String ipAddress, String userAgent) {
+        Optional<ShortLink> found = shortLinkRepository.findByCode(code);
+        if (found.isEmpty() || !validateShareToken(found.get())) {
+            return Optional.empty();
+        }
+        if (found.get() instanceof RedirectLink redirectLink
+                && !linkGuard.checkForRedirect(redirectLink.targetUrl).allowed()) {
+            logBlockedVisit(redirectLink, ipAddress, userAgent);
+            return Optional.empty();
+        }
+        return found;
     }
 
     private Upload requireUpload(String uuid) {

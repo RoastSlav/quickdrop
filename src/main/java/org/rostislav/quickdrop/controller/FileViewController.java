@@ -274,6 +274,7 @@ public class FileViewController {
                                 RedirectAttributes redirectAttributes) {
         if (fileQueryService.checkFilePassword(uuid, password)) {
             String fileSessionToken = sessionService.addFileSessionToken(UUID.randomUUID().toString(), password, uuid);
+            SessionService.rotateSessionId(request);
             request.getSession().setAttribute(SessionService.FILE_SESSION_TOKEN_ATTR, fileSessionToken);
             logger.info("Token has been added to the session for file UUID: {}", uuid);
             return editMode ? "redirect:/file/paste/edit/" + uuid : REDIRECT_FILE_PREFIX + uuid;

@@ -6,6 +6,7 @@ import org.rostislav.quickdrop.entity.Upload;
 import org.rostislav.quickdrop.model.FileEntityView;
 import org.rostislav.quickdrop.service.AnalyticsService;
 import org.rostislav.quickdrop.service.FileQueryService;
+import org.rostislav.quickdrop.service.SessionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
@@ -84,6 +85,7 @@ public class ShareViewController {
                 if (!passwordEncoder.matches(key, shareToken.shareKeyHash)) {
                     return "invalid-share-link";
                 }
+                SessionService.rotateSessionId(request);
                 request.getSession().setAttribute("share-key-" + token, key);
             } else {
                 // New-style: key arrives via URL fragment — client JS will POST it
@@ -138,6 +140,7 @@ public class ShareViewController {
         if (shareToken.shareKeyHash == null || !passwordEncoder.matches(key, shareToken.shareKeyHash)) {
             return ResponseEntity.status(403).body(Map.of("error", "Invalid key"));
         }
+        SessionService.rotateSessionId(request);
         request.getSession().setAttribute("share-key-" + token, key);
         return ResponseEntity.ok(Map.of("status", "ok"));
     }

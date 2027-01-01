@@ -4,6 +4,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.rostislav.quickdrop.service.AbstractHashFeedProvider.RefreshOutcome;
@@ -171,5 +173,58 @@ class UrlhausProviderTest {
                 "failure reason must never expose the Auth-Key: " + outcome.failureReason());
         assertTrue(outcome.failureReason().contains("<AUTH-KEY>"),
                 "failure reason should keep the redacted URL for debugging: " + outcome.failureReason());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "https://evil.example:443/files/malware.exe",
+            "https://evil.example./files/malware.exe",
+            "https://evil.example/files/malware.exe?x",
+            "https://evil.example/files/malware.exe?x=1&y=2",
+            "https://evil.example/files/%6Dalware.exe",
+            "https://evil.example/%66iles/malware%2Eexe",
+            "https://evil.example/files/malware.exe#top",
+            "https://evil.example/files/./malware.exe",
+            "https://evil.example/a/../files/malware.exe",
+            "https://evil.example/a/%2e%2E/files/malware.exe",
+    })
+    void variantsOfAListedUrlAreBlocked(String variant) throws Exception {
+        load(row("https://evil.example/files/malware.exe"));
+        assertTrue(provider.isMalicious(URI.create(variant)), variant);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "http://evil.example/files/malware.exe",
+            "http://evil.example:80/files/malware.exe",
+    })
+    void aFeedEntryInNonCanonicalFormStillMatches(String candidate) throws Exception {
+        load(row("http://EVIL.example.:80/files/%6Dalware.exe#x"));
+        assertTrue(provider.isMalicious(URI.create(candidate)), candidate);
+    }
+
+    @Test
+    void aNonDefaultPortStaysSignificant() throws Exception {
+        load(row("https://evil.example/malware.exe"));
+        assertFalse(provider.isMalicious(URI.create("https://evil.example:8443/malware.exe")));
+        assertFalse(provider.isMalicious(URI.create("https://evil.example:80/malware.exe")));
+    }
+
+    @Test
+    void anEntryListedWithAQueryDoesNotBlockOtherQueries() throws Exception {
+        load(row("https://evil.example/index.php?id=5"));
+        assertTrue(provider.isMalicious(URI.create("https://evil.example:443/index.php?id=%35")));
+        assertFalse(provider.isMalicious(URI.create("https://evil.example/index.php")));
+        assertFalse(provider.isMalicious(URI.create("https://evil.example/index.php?id=6")));
+    }
+
+    @Test
+    void anEscapedDelimiterIsNotTreatedAsTheDelimiterItself() throws Exception {
+        load(row("https://evil.example/a/b"));
+        assertFalse(provider.isMalicious(URI.create("https://evil.example/a%2Fb")));
+    }
+
+    private static String row(String url) {
+        return "\"1\",\"2024-01-01 00:00:00\",\"" + url + "\",\"online\"\n";
     }
 }

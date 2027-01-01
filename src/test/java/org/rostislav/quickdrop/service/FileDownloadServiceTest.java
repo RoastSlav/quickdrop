@@ -185,7 +185,7 @@ class FileDownloadServiceTest {
         ResponseEntity<StreamingResponseBody> response = newService().downloadFile("u4", request());
 
         assertEquals(200, response.getStatusCode().value());
-        assertEquals("attachment; filename=\"report.txt\"", response.getHeaders().getFirst("Content-Disposition"));
+        assertEquals("attachment; filename=\"report.txt\"; filename*=UTF-8''report.txt", response.getHeaders().getFirst("Content-Disposition"));
         assertEquals("5", response.getHeaders().getFirst("Content-Length"));
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -312,7 +312,7 @@ class FileDownloadServiceTest {
 
         assertEquals(200, response.getStatusCode().value());
         assertEquals("image/png", response.getHeaders().getFirst("Content-Type"));
-        assertEquals("inline; filename=\"diagram.svg.png\"", response.getHeaders().getFirst("Content-Disposition"));
+        assertEquals("inline; filename=\"diagram.svg.png\"; filename*=UTF-8''diagram.svg.png", response.getHeaders().getFirst("Content-Disposition"));
     }
 
     @Test

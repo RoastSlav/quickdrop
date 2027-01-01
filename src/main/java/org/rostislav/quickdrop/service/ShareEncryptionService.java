@@ -16,7 +16,8 @@ import java.util.concurrent.TimeUnit;
  * Handles re-encryption of file sidecars for share links in a background thread pool.
  *
  * <p>On completion, flips {@link org.rostislav.quickdrop.entity.UploadShareLink#sidecarReady}
- * to {@code true}. On failure, deletes the token.
+ * to {@code true}, or deletes the sidecar if the link was removed in the meantime. On failure,
+ * deletes the token.
  */
 @Service
 public class ShareEncryptionService {
@@ -42,7 +43,8 @@ public class ShareEncryptionService {
      * Submits a background task that decrypts the original file and re-encrypts it
      * into a sidecar at {@code {storagePath}/{uuid}-share-{token}}.
      *
-     * <p>On success: calls {@link ShortLinkRepository#markSidecarReady(Long)}.
+     * <p>On success: calls {@link ShortLinkRepository#markSidecarReady(Long)}, deleting the
+     * sidecar if no link is left to mark.
      * On failure: removes any partial sidecar file and calls
      * {@link ShortLinkRepository#deleteByIdTransactional(Long)}.
      *
@@ -65,12 +67,20 @@ public class ShareEncryptionService {
                      OutputStream encOut = encryptionService.getEncryptedOutputStream(sidecarOut, shareKey)) {
                     decIn.transferTo(encOut);
                 }
-                logger.info("Background sidecar encryption complete for token: {}", token);
-                repo.markSidecarReady(tokenId);
-            } catch (Exception e) {
-                logger.error("Background sidecar encryption failed for token {}: {}", token, e.getMessage());
-                storageService.delete(sidecarKey);
-                repo.deleteByIdTransactional(tokenId);
+                if (repo.markSidecarReady(tokenId) == 0) {
+                    logger.info("Share link removed during encryption, deleting sidecar for token: {}", token);
+                    storageService.delete(sidecarKey);
+                } else {
+                    logger.info("Background sidecar encryption complete for token: {}", token);
+                }
+            } catch (Throwable e) {
+                // Errors too: the executor would swallow them and leave the link unready for good
+                logger.error("Background sidecar encryption failed for token {}", token, e);
+                try {
+                    storageService.delete(sidecarKey);
+                } finally {
+                    repo.deleteByIdTransactional(tokenId);
+                }
             }
         });
     }

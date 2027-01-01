@@ -10,11 +10,19 @@ import org.rostislav.quickdrop.storage.StorageService;
 import org.rostislav.quickdrop.support.QuickdropIntegrationTest;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import java.io.FilterOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 /**
  * Tests {@link ShareEncryptionService}'s background sidecar re-encryption: successful
@@ -33,6 +41,11 @@ class ShareEncryptionServiceTest extends QuickdropIntegrationTest {
     private ShortLinkRepository shareTokenRepository;
     @Autowired
     private FileRepository fileRepository;
+
+    @Autowired
+    private ShortLinkService shortLinkService;
+    @Autowired
+    private FileLifecycleService fileLifecycleService;
 
     private StoredFile persistEncryptedFile(String plaintext, String password) throws Exception {
         StoredFile file = new StoredFile();
@@ -119,6 +132,84 @@ class ShareEncryptionServiceTest extends QuickdropIntegrationTest {
         }
         assertTrue(deleted, "a token whose sidecar encryption failed must be deleted, not left half-ready");
         assertFalse(storageService.exists(sidecarKey), "no partial sidecar should be left behind on failure");
+    }
+
+    @Test
+    @Timeout(15)
+    void revokingALinkWhileItsSidecarIsWrittenLeavesNoSidecar() throws Exception {
+        StoredFile file = persistEncryptedFile("payload", "file-password");
+        UploadShareLink token = persistPendingLink("shr04", file);
+
+        assertSidecarRemovedWhen(file, token, () -> shortLinkService.revokeUploadLink(token.getId()));
+    }
+
+    @Test
+    @Timeout(15)
+    void deletingAFileWhileItsSidecarIsWrittenLeavesNoSidecar() throws Exception {
+        StoredFile file = persistEncryptedFile("payload", "file-password");
+        UploadShareLink token = persistPendingLink("shr05", file);
+
+        assertSidecarRemovedWhen(file, token,
+                () -> fileLifecycleService.deleteFileFromDatabaseAndFileSystem(file.uuid, "127.0.0.1", "test"));
+
+        assertTrue(shareTokenRepository.findUploadLinkById(token.getId()).isEmpty());
+    }
+
+    @Test
+    @Timeout(15)
+    void anErrorDuringEncryptionDeletesTheLinkAndThePartialSidecar() throws Exception {
+        StoredFile file = persistEncryptedFile("payload", "file-password");
+        UploadShareLink token = persistPendingLink("shr06", file);
+        String sidecarKey = file.uuid + "-share-" + token.code;
+        StorageService failing = mock(StorageService.class, delegatesTo(storageService));
+        doAnswer(invocation -> {
+            storageService.getOutputStream(sidecarKey).close();
+            throw new StackOverflowError("simulated");
+        }).when(failing).getOutputStream(sidecarKey);
+
+        new ShareEncryptionService(encryptionService, failing).encryptSidecarAsync(file.uuid, token.code,
+                "share-key", "file-password", token.getId(), shareTokenRepository);
+
+        await(() -> shareTokenRepository.findById(token.getId()).isEmpty() && !storageService.exists(sidecarKey),
+                "link and partial sidecar should be removed after an Error");
+    }
+
+    private UploadShareLink persistPendingLink(String code, StoredFile file) {
+        UploadShareLink token = new UploadShareLink(code, file, null, null);
+        token.shareKeyHash = "hash";
+        token.sidecarReady = false;
+        return shareTokenRepository.save(token);
+    }
+
+    /** Runs {@code action} after encryption has started and before the sidecar is committed. */
+    private void assertSidecarRemovedWhen(StoredFile file, UploadShareLink token, Runnable action) throws Exception {
+        String sidecarKey = file.uuid + "-share-" + token.code;
+        CountDownLatch written = new CountDownLatch(1);
+        StorageService interrupting = mock(StorageService.class, delegatesTo(storageService));
+        doAnswer(invocation -> {
+            action.run();
+            return new FilterOutputStream(storageService.getOutputStream(sidecarKey)) {
+                @Override
+                public void close() throws IOException {
+                    super.close();
+                    written.countDown();
+                }
+            };
+        }).when(interrupting).getOutputStream(sidecarKey);
+
+        new ShareEncryptionService(encryptionService, interrupting).encryptSidecarAsync(file.uuid, token.code,
+                "share-key", "file-password", token.getId(), shareTokenRepository);
+
+        assertTrue(written.await(5, TimeUnit.SECONDS), "sidecar should have been written");
+        await(() -> !storageService.exists(sidecarKey), "sidecar of a removed link should be deleted");
+    }
+
+    private void await(BooleanSupplier condition, String message) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 5000;
+        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50);
+        }
+        assertTrue(condition.getAsBoolean(), message);
     }
 
     private boolean pollUntilSidecarReady(Long tokenId) throws InterruptedException {

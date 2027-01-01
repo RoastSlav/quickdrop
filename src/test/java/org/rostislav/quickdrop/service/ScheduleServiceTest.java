@@ -11,6 +11,7 @@ import org.rostislav.quickdrop.storage.StorageService;
 import org.rostislav.quickdrop.support.QuickdropIntegrationTest;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import java.io.IOException;
 import java.time.LocalDateTime;
 
 import java.time.LocalDate;
@@ -97,6 +98,39 @@ class ScheduleServiceTest extends QuickdropIntegrationTest {
                 "a DB row whose physical file is missing must be soft-deleted by the orphan scan");
         assertFalse(uploadRepository.findByUUID(healthy.uuid).orElseThrow().deleted,
                 "a file with a real backing blob must not be touched");
+    }
+
+    @Test
+    void cleanDatabaseFromDeletedFilesDeletesOnlyShareSidecarsWithoutALink() throws Exception {
+        StoredFile file = persistFile(LocalDate.now(), false);
+        write(file.uuid);
+        UploadShareLink ready = new UploadShareLink("sweepReady", file, null, null);
+        ready.shareKeyHash = "hash";
+        UploadShareLink pending = new UploadShareLink("sweepPending", file, null, null);
+        pending.shareKeyHash = "hash";
+        pending.sidecarReady = false;
+        shareTokenRepository.save(ready);
+        shareTokenRepository.save(pending);
+        String orphan = file.uuid + "-share-sweepGone";
+        String unknownUpload = UUID.randomUUID() + "-share-sweepOther";
+        write(orphan);
+        write(unknownUpload);
+        write(file.uuid + "-share-sweepReady");
+        write(file.uuid + "-share-sweepPending");
+
+        scheduleService.cleanDatabaseFromDeletedFiles();
+
+        assertFalse(storageService.exists(orphan));
+        assertTrue(storageService.exists(file.uuid + "-share-sweepReady"));
+        assertTrue(storageService.exists(file.uuid + "-share-sweepPending"));
+        assertTrue(storageService.exists(unknownUpload), "a sidecar of an upload this database never held is left alone");
+        assertTrue(storageService.exists(file.uuid));
+    }
+
+    private void write(String key) throws IOException {
+        try (var out = storageService.getOutputStream(key)) {
+            out.write("content".getBytes());
+        }
     }
 
     @Test

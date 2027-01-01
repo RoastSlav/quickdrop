@@ -73,11 +73,16 @@ public interface ShortLinkRepository extends JpaRepository<ShortLink, Long> {
     /**
      * Used by the background sidecar-encryption task to mark a link ready without touching
      * any other columns (avoiding a spurious {@code createdAt} update, etc.).
+     * Returns 0 if the link no longer exists.
      */
     @Modifying
     @Transactional
     @Query("UPDATE UploadShareLink s SET s.sidecarReady = true WHERE s.id = :id")
-    void markSidecarReady(@Param("id") Long id);
+    int markSidecarReady(@Param("id") Long id);
+
+    /** Links whose sidecar encryption has not completed. */
+    @Query("SELECT s FROM UploadShareLink s WHERE s.sidecarReady = false")
+    List<UploadShareLink> findUnreadyLinks();
 
     /**
      * Deletes a link in its own transaction. Used by the background sidecar-encryption task
@@ -127,7 +132,8 @@ public interface ShortLinkRepository extends JpaRepository<ShortLink, Long> {
     Optional<UploadShareLink> findUploadLinkById(@Param("id") Long id);
 
     /** Used to reuse an existing unlimited (no expiry, no use cap) link instead of creating a new one. */
-    @Query("SELECT s FROM UploadShareLink s WHERE s.upload = :upload AND s.expirationDate IS NULL AND s.remainingUses IS NULL")
+    @Query("SELECT s FROM UploadShareLink s WHERE s.upload = :upload AND s.expirationDate IS NULL AND s.remainingUses IS NULL " +
+            "ORDER BY s.id LIMIT 1")
     Optional<UploadShareLink> findFirstByFileAndTokenExpirationDateIsNullAndNumberOfAllowedDownloadsIsNull(@Param("upload") Upload upload);
 
     /** Used when deleting an upload, to clean up all associated sidecars before removing link rows. */

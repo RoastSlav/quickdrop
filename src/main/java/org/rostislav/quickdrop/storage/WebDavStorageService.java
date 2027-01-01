@@ -3,13 +3,15 @@ package org.rostislav.quickdrop.storage;
 import com.github.sardine.DavResource;
 import com.github.sardine.Sardine;
 import com.github.sardine.SardineFactory;
+import com.github.sardine.impl.SardineException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -57,12 +59,14 @@ public class WebDavStorageService implements StorageService {
         String base = cfg.url();
         if (base == null || base.isBlank()) base = "/";
         if (!base.endsWith("/")) base += "/";
-        String prefix = cfg.keyPrefix();
-        if (prefix != null && !prefix.isBlank()) {
-            if (!prefix.endsWith("/")) prefix += "/";
-            return base + prefix + key;
-        }
-        return base + key;
+        return base + keyPrefix() + key;
+    }
+
+    /** The configured prefix with a trailing slash, or an empty string. */
+    private String keyPrefix() {
+        String prefix = configSupplier.get().keyPrefix();
+        if (prefix == null || prefix.isBlank()) return "";
+        return prefix.endsWith("/") ? prefix : prefix + "/";
     }
 
     @Override
@@ -79,23 +83,31 @@ public class WebDavStorageService implements StorageService {
         // Buffer to a temp file, then stream it to the server via PUT on close,
         // avoiding loading the entire file into a byte[] (OOM risk for large uploads).
         try {
-            java.nio.file.Path tmp = java.nio.file.Files.createTempFile("qd-webdav-", ".tmp");
-            OutputStream base = java.nio.file.Files.newOutputStream(tmp);
-            return new FilterOutputStream(base) {
-                @Override
-                public void close() throws IOException {
-                    super.close();
-                    try (InputStream in = java.nio.file.Files.newInputStream(tmp)) {
-                        getSardine().put(fullUrl(key), in, "application/octet-stream");
-                    } catch (Exception e) {
-                        throw new IOException("WebDAV PUT failed for " + key, e);
-                    } finally {
-                        java.nio.file.Files.deleteIfExists(tmp);
-                    }
-                }
-            };
+            return UploadOnCloseOutputStream.create("qd-webdav-", tmp -> uploadFromFile(key, tmp));
         } catch (IOException e) {
             throw new IOException("WebDAV write setup failed for " + key, e);
+        }
+    }
+
+    private void uploadFromFile(String key, Path tmp) throws IOException {
+        try (InputStream in = Files.newInputStream(tmp)) {
+            ensureParentCollections(key);
+            getSardine().put(fullUrl(key), in, "application/octet-stream");
+        } catch (Exception e) {
+            throw new IOException("WebDAV PUT failed for " + key, e);
+        }
+    }
+
+    /** PUT does not create collections, so make those between the base URL and the object. */
+    private void ensureParentCollections(String key) throws IOException {
+        String url = fullUrl(key);
+        int baseLength = fullUrl("").length() - keyPrefix().length();
+        for (int slash = url.indexOf('/', baseLength); slash >= 0; slash = url.indexOf('/', slash + 1)) {
+            try {
+                getSardine().createDirectory(url.substring(0, slash + 1));
+            } catch (SardineException e) {
+                // Usually 405: already there. A real problem makes the PUT fail.
+            }
         }
     }
 
@@ -114,6 +126,10 @@ public class WebDavStorageService implements StorageService {
         try {
             getSardine().delete(fullUrl(key));
             return true;
+        } catch (SardineException e) {
+            if (e.getStatusCode() == 404) return true;
+            logger.error("WebDAV delete failed for {}: {}", key, e.getMessage());
+            return false;
         } catch (Exception e) {
             logger.error("WebDAV delete failed for {}: {}", key, e.getMessage());
             return false;

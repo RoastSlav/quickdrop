@@ -76,8 +76,9 @@ public class SftpStorageService implements StorageService {
 
     @Override
     public InputStream getInputStream(String key) throws IOException {
+        Session session = null;
         try {
-            Session s = createSession();
+            Session s = session = createSession();
             ChannelSftp ch = (ChannelSftp) s.openChannel("sftp");
             ch.connect(10_000);
             InputStream raw = ch.get(remotePath(key));
@@ -94,6 +95,8 @@ public class SftpStorageService implements StorageService {
                 }
             };
         } catch (Exception e) {
+            // Disconnecting the session also closes its channels.
+            if (session != null) session.disconnect();
             throw new IOException("SFTP read failed for " + key, e);
         }
     }
@@ -101,20 +104,8 @@ public class SftpStorageService implements StorageService {
     @Override
     public OutputStream getOutputStream(String key) throws IOException {
         try {
-            Path tmp = Files.createTempFile("qd-sftp-", ".tmp");
-            OutputStream base = Files.newOutputStream(tmp);
-            return new FilterOutputStream(base) {
-                @Override
-                public void close() throws IOException {
-                    super.close();
-                    try {
-                        uploadFromFile(key, tmp);
-                    } finally {
-                        Files.deleteIfExists(tmp);
-                    }
-                }
-            };
-        } catch (Exception e) {
+            return UploadOnCloseOutputStream.create("qd-sftp-", tmp -> uploadFromFile(key, tmp));
+        } catch (IOException e) {
             throw new IOException("SFTP write setup failed for " + key, e);
         }
     }

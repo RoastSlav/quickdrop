@@ -14,11 +14,11 @@ import static org.junit.jupiter.api.Assertions.*;
  * exists / missing-key behaviour.
  *
  * <p>Subclasses supply a concrete {@link StorageService} via {@link #storageService()}.
- * {@link LocalStorageServiceTest} runs this for real against a {@code @TempDir}. Cloud
- * backends (S3/Azure/SFTP/WebDAV) aren't subclassed here -- exercising them for real needs
- * live credentials or Testcontainers/MinIO; their client-boundary behaviour is covered
- * instead via {@link DelegatingStorageServiceTest}'s routing tests with mocked
- * {@code StorageService} beans.
+ * {@link LocalStorageServiceTest} runs this against a {@code @TempDir},
+ * {@link SftpStorageServiceTest} and {@link WebDavStorageServiceTest} against in-process
+ * servers. S3 and Azure aren't subclassed here -- exercising them for real needs live
+ * credentials or Testcontainers/MinIO; {@link DelegatingStorageServiceTest} covers the
+ * routing to them with mocked {@code StorageService} beans.
  */
 abstract class StorageServiceContractTest {
 

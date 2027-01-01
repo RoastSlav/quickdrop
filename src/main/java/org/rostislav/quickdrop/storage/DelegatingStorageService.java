@@ -60,6 +60,11 @@ public class DelegatingStorageService implements StorageService {
     }
 
     @Override
+    public void replace(String key, byte[] content) throws IOException {
+        active().replace(key, content);
+    }
+
+    @Override
     public boolean exists(String key) {
         return active().exists(key);
     }

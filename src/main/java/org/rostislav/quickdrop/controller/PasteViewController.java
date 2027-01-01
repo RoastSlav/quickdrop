@@ -7,8 +7,10 @@ import org.rostislav.quickdrop.service.ApplicationSettingsService;
 import org.rostislav.quickdrop.service.FileQueryService;
 import org.rostislav.quickdrop.service.PasteService;
 import org.rostislav.quickdrop.service.SessionService;
+import org.rostislav.quickdrop.service.StalePasteException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.MessageSource;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.*;
@@ -46,15 +48,18 @@ public class PasteViewController {
     private final PasteService pasteService;
     private final ApplicationSettingsService applicationSettingsService;
     private final SessionService sessionService;
+    private final MessageSource messageSource;
 
     public PasteViewController(FileQueryService fileQueryService,
                                PasteService pasteService,
                                ApplicationSettingsService applicationSettingsService,
-                               SessionService sessionService) {
+                               SessionService sessionService,
+                               MessageSource messageSource) {
         this.fileQueryService = fileQueryService;
         this.pasteService = pasteService;
         this.applicationSettingsService = applicationSettingsService;
         this.sessionService = sessionService;
+        this.messageSource = messageSource;
     }
 
     @GetMapping("/new")
@@ -99,17 +104,21 @@ public class PasteViewController {
             return "redirect:/file/password/" + uuid + "?editMode=true";
         }
 
-        String content = pasteService.getPasteContent(uuid, request);
-        if (content == null) {
-            return REDIRECT_FILE_PREFIX + uuid;
+        // A rejected save arrives with the submitted text and version as flash attributes.
+        if (!model.containsAttribute("pasteContent")) {
+            String content = pasteService.getPasteContent(uuid, request);
+            if (content == null) {
+                return REDIRECT_FILE_PREFIX + uuid;
+            }
+            model.addAttribute("pasteTitle", paste.name == null ? "" : paste.name.replaceFirst("(?i)\\.(txt|md)$", ""));
+            model.addAttribute("pasteContent", content);
+            model.addAttribute("pasteSyntax", paste.name != null && paste.name.toLowerCase(Locale.ROOT).endsWith(".md") ? "markdown" : "text");
+            model.addAttribute("pasteVersion", paste.version);
         }
 
         model.addAttribute("maxFileLifeTime", applicationSettingsService.getMaxFileLifeTime());
         model.addAttribute("isEditMode", true);
         model.addAttribute("pasteUuid", uuid);
-        model.addAttribute("pasteTitle", fileEntity.name == null ? "" : fileEntity.name.replaceFirst("(?i)\\.(txt|md)$", ""));
-        model.addAttribute("pasteContent", content);
-        model.addAttribute("pasteSyntax", fileEntity.name != null && fileEntity.name.toLowerCase(Locale.ROOT).endsWith(".md") ? "markdown" : "text");
         model.addAttribute("keepIndefinitely", fileEntity.keepIndefinitely);
         model.addAttribute("isImmutable", false);
         model.addAttribute("pasteFormAction", "/file/paste/edit/" + uuid);
@@ -160,6 +169,8 @@ public class PasteViewController {
                               @RequestParam(name = "keepIndefinitely", defaultValue = "false") boolean keepIndefinitely,
                               @RequestParam(name = "immutable", defaultValue = "false") boolean setImmutable,
                               @RequestParam(name = "password", required = false) String password,
+                              @RequestParam(name = "version", defaultValue = "-1") long version,
+                              Locale locale,
                               HttpServletRequest request,
                               RedirectAttributes redirectAttributes) {
         if (!applicationSettingsService.isPastebinEnabled() && !sessionService.hasValidAdminSession(request)) {
@@ -179,12 +190,20 @@ public class PasteViewController {
         }
 
         try {
-            Paste updated = pasteService.updatePaste(uuid, title, content, syntax, keepIndefinitely, setImmutable, password, request);
+            Paste updated = pasteService.updatePaste(uuid, title, content, syntax, keepIndefinitely, setImmutable, password, version, request);
             if (updated == null) {
                 redirectAttributes.addFlashAttribute(PASTE_ERROR_ATTR, "Could not update paste.");
                 return REDIRECT_PASTE_EDIT_PREFIX + uuid;
             }
             return REDIRECT_FILE_PREFIX + updated.uuid;
+        } catch (StalePasteException e) {
+            redirectAttributes.addFlashAttribute(PASTE_ERROR_ATTR,
+                    messageSource.getMessage("page.paste.error.stale", null, locale));
+            redirectAttributes.addFlashAttribute("pasteTitle", title);
+            redirectAttributes.addFlashAttribute("pasteContent", content);
+            redirectAttributes.addFlashAttribute("pasteSyntax", syntax);
+            redirectAttributes.addFlashAttribute("pasteVersion", version);
+            return REDIRECT_PASTE_EDIT_PREFIX + uuid;
         } catch (IllegalArgumentException e) {
             redirectAttributes.addFlashAttribute(PASTE_ERROR_ATTR, e.getMessage());
             return REDIRECT_PASTE_EDIT_PREFIX + uuid;

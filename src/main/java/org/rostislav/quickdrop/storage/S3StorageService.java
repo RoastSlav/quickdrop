@@ -115,6 +115,18 @@ public class S3StorageService implements StorageService {
     }
 
     @Override
+    public void replace(String key, byte[] content) throws IOException {
+        try {
+            getClient().putObject(PutObjectRequest.builder()
+                    .bucket(bucket())
+                    .key(objectKey(key))
+                    .build(), RequestBody.fromBytes(content));
+        } catch (SdkException e) {
+            throw new IOException("Failed to replace S3 object: " + key, e);
+        }
+    }
+
+    @Override
     public boolean exists(String key) {
         try {
             getClient().headObject(HeadObjectRequest.builder()

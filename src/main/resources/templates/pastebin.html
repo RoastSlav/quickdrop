@@ -17,6 +17,7 @@
     <form class="paste-form" id="pasteForm" method="post" th:action="${pasteFormAction}"
           x-data="{ options: false }">
         <input th:name="${_csrf.parameterName}" th:value="${_csrf.token}" type="hidden"/>
+        <input th:if="${isEditMode}" name="version" th:value="${pasteVersion}" type="hidden"/>
 
         <div class="paste-bar">
             <label class="sr-only" for="pasteTitle" th:text="#{page.paste.field.title}">Title</label>

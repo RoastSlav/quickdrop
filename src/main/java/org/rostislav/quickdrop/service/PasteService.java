@@ -315,6 +315,9 @@ public class PasteService {
             paste.version++;
 
             pasteRepository.save(paste);
+            if (changingPassword) {
+                sessionService.changeFileSessionPassword(request, paste.uuid, options.password());
+            }
 
             RequesterInfo info = getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
             activityLogRepository.save(new ActivityLog(paste, EventType.PASTE_EDIT, info.ipAddress(), info.userAgent()));

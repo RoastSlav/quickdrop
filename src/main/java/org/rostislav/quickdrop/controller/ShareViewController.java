@@ -76,6 +76,10 @@ public class ShareViewController {
 
         UploadShareLink shareToken = tokenEntity.get();
 
+        if (shareToken.upload != null && shareToken.upload.deleted) {
+            return "invalid-share-link";
+        }
+
         if (shareToken.shareKeyHash != null) {
             // Backward compat: accept ?key= query param from old-style links
             String sessionKey = (String) request.getSession().getAttribute("share-key-" + token);

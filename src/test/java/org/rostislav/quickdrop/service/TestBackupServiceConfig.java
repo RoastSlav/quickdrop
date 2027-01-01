@@ -1,6 +1,7 @@
 package org.rostislav.quickdrop.service;
 
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.MessageSource;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 
@@ -23,10 +24,11 @@ public class TestBackupServiceConfig {
     @Bean
     @Primary
     public BackupService testBackupService(ApplicationSettingsService applicationSettingsService,
-                                            AnalyticsService analyticsService, DataSource dataSource) {
+                                            AnalyticsService analyticsService, DataSource dataSource,
+                                            MessageSource messageSource) {
         try {
             Path tempDir = Files.createTempDirectory("quickdrop-backup-controller-test-");
-            return new BackupService(applicationSettingsService, analyticsService, dataSource,
+            return new BackupService(applicationSettingsService, analyticsService, dataSource, messageSource,
                     tempDir.resolve("quickdrop.db"), tempDir.resolve("db-backups"));
         } catch (IOException e) {
             throw new UncheckedIOException(e);

@@ -31,7 +31,8 @@ import static org.rostislav.quickdrop.util.DataValidator.safeNumber;
  * service populates the {@code publicFiles}, {@code adminFiles}, and
  * {@code adminDeletedFiles} caches via {@link org.springframework.cache.annotation.Cacheable}.
  *
- * <p>Authorization helpers ({@link #isAuthorizedForFile}, {@link #isAuthorizedToEdit})
+ * <p>Authorization helpers ({@link #isAuthorizedForFile}, {@link #hasOwnerAccess},
+ * {@link #isAuthorizedToEdit})
  * centralise session-token validation so controllers and interceptors don't duplicate
  * the logic.
  */
@@ -87,24 +88,13 @@ public class FileQueryService {
     }
 
     /**
-     * Returns {@code true} if the current request may edit the file identified by {@code uuid}.
+     * Returns {@code true} for an admin session, or for a file-session token validated against
+     * this upload's password. An upload without a password is manageable by admins only.
      *
-     * <p>Immutable files always return {@code false} regardless of session state. Admins may
-     * always edit. For password-protected files a valid file-session token must be present in
-     * the HTTP session. A file/paste with <em>no</em> password has no credential to check
-     * against, so — matching the precedent set by {@link org.rostislav.quickdrop.controller.FileViewController}'s
-     * delete-authorization check for the same "no password = no owner proof" case — only an
-     * admin may edit it; this is deliberately stricter than {@link #isAuthorizedForFile}
-     * (view), which is public for no-password uploads by design.
+     * <p>Stricter than {@link #isAuthorizedForFile}: viewing an edit-only paste is public,
+     * managing it is not.
      */
-    public boolean isAuthorizedToEdit(String uuid, HttpServletRequest request) {
-        Upload upload = uploadRepository.findByUUID(uuid).orElse(null);
-        if (upload == null) {
-            return false;
-        }
-        if (upload.isImmutable()) {
-            return false;
-        }
+    public boolean hasOwnerAccess(Upload upload, HttpServletRequest request) {
         if (sessionService.hasValidAdminSession(request)) {
             return true;
         }
@@ -112,7 +102,19 @@ public class FileQueryService {
             return false;
         }
         Object sessionToken = request.getSession().getAttribute(SessionService.FILE_SESSION_TOKEN_ATTR);
-        return sessionToken != null && sessionService.validateFileSessionToken(sessionToken.toString(), uuid);
+        return sessionToken != null && sessionService.validateFileSessionToken(sessionToken.toString(), upload.uuid);
+    }
+
+    /**
+     * Returns {@code true} if the current request may edit the file identified by {@code uuid}:
+     * the upload is not immutable and the request {@linkplain #hasOwnerAccess has owner access}.
+     */
+    public boolean isAuthorizedToEdit(String uuid, HttpServletRequest request) {
+        Upload upload = uploadRepository.findByUUID(uuid).orElse(null);
+        if (upload == null || upload.isImmutable()) {
+            return false;
+        }
+        return hasOwnerAccess(upload, request);
     }
 
     public boolean checkFilePassword(String uuid, String password) {

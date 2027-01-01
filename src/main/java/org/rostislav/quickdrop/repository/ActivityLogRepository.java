@@ -22,6 +22,9 @@ public interface ActivityLogRepository extends JpaRepository<ActivityLog, Long> 
 
     long countByEventType(EventType eventType);
 
+    @Query("SELECT h.detail FROM ActivityLog h WHERE h.eventType = :eventType")
+    List<String> findDetailsByEventType(@Param("eventType") EventType eventType);
+
     /**
      * Aggregates download counts that span multiple event types (e.g. {@code DOWNLOAD} and
      * {@code SHARE_DOWNLOAD}).

@@ -1,5 +1,6 @@
 package org.rostislav.quickdrop.service;
 
+import jakarta.annotation.PostConstruct;
 import org.rostislav.quickdrop.entity.Upload;
 import org.rostislav.quickdrop.model.ChunkInfo;
 import org.rostislav.quickdrop.model.UploadRequest;
@@ -182,6 +183,28 @@ public class AsyncFileMergeService {
             logger.warn("Chunk staging directory {} is unusable; falling back to {}. " +
                     "Uploads will work, but large uploads are limited by that filesystem's free space.",
                     rejectedPreferred, chosen);
+        }
+    }
+
+    // Uploads are tracked in memory, so chunks staged by an earlier run can never be merged.
+    // Runs before the server accepts requests.
+    @PostConstruct
+    void deleteLeftoverChunks() {
+        int deleted = 0;
+        for (String root : new String[]{applicationSettingsService.getFileStoragePath(),
+                System.getProperty("java.io.tmpdir")}) {
+            File[] leftovers = new File(root, CHUNK_DIR_NAME).listFiles((dir, name) -> name.contains("_chunk_"));
+            if (leftovers == null) {
+                continue;
+            }
+            for (File leftover : leftovers) {
+                if (deleteChunkFile(leftover) == DeleteResult.DELETED) {
+                    deleted++;
+                }
+            }
+        }
+        if (deleted > 0) {
+            logger.info("Deleted {} chunk(s) left over from an earlier run", deleted);
         }
     }
 
@@ -643,7 +666,12 @@ public class AsyncFileMergeService {
             if (uuid == null) {
                 return;
             }
-            boolean existed = storageService.exists(uuid);
+            boolean existed = true;
+            try {
+                existed = storageService.exists(uuid);
+            } catch (UncheckedIOException e) {
+                logger.warn("Cannot check for a partial storage object of upload {}", request.fileName, e);
+            }
             if (storageService.delete(uuid)) {
                 if (!existed) {
                     logger.info("No committed partial storage object found for upload {}", request.fileName);

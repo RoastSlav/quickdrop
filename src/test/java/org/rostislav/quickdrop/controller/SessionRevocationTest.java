@@ -230,7 +230,8 @@ class SessionRevocationTest extends ControllerTestSupport {
     private org.springframework.test.web.servlet.ResultActions editPaste(MockHttpSession session, String uuid,
                                                                          String content, String password) throws Exception {
         MockHttpServletRequestBuilder request = post("/file/paste/edit/" + uuid).with(csrf()).session(session)
-                .param("title", "note").param("content", content).param("syntax", "text");
+                .param("title", "note").param("content", content).param("syntax", "text")
+                .param("version", String.valueOf(pasteRepository.findByUUID(uuid).orElseThrow().version));
         if (password != null) {
             request.param("password", password);
         }

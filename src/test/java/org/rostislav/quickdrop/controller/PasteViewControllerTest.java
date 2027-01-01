@@ -215,7 +215,7 @@ class PasteViewControllerTest extends ControllerTestSupport {
         ensureAdminPasswordSet();
         Paste paste = createPaste("note.txt", "old content", null, false, false);
         mockMvc.perform(post("/file/paste/edit/" + paste.uuid).with(csrf())
-                        .param("title", "note")
+                        .param("title", "note").param("version", "0")
                         .param("content", "pwned")
                         .param("syntax", "text"))
                 .andExpect(status().is3xxRedirection())
@@ -231,7 +231,7 @@ class PasteViewControllerTest extends ControllerTestSupport {
         Paste paste = createPaste("note.txt", "old content", null, false, false);
         MockHttpSession session = adminSession();
         mockMvc.perform(post("/file/paste/edit/" + paste.uuid).with(csrf()).session(session)
-                        .param("title", "note")
+                        .param("title", "note").param("version", "0")
                         .param("content", "new content")
                         .param("syntax", "text"))
                 .andExpect(status().is3xxRedirection())
@@ -246,7 +246,7 @@ class PasteViewControllerTest extends ControllerTestSupport {
         ensureAdminPasswordSet();
         Paste paste = createPaste("locked.txt", "old content", null, true, false);
         mockMvc.perform(post("/file/paste/edit/" + paste.uuid).with(csrf())
-                        .param("title", "locked")
+                        .param("title", "locked").param("version", "0")
                         .param("content", "attempted change")
                         .param("syntax", "text"))
                 .andExpect(status().is3xxRedirection())
@@ -263,7 +263,7 @@ class PasteViewControllerTest extends ControllerTestSupport {
         ensureAdminPasswordSet();
         Paste paste = createPaste("secret.txt", "old content", "editpw", false, false);
         mockMvc.perform(post("/file/paste/edit/" + paste.uuid).with(csrf())
-                        .param("title", "secret")
+                        .param("title", "secret").param("version", "0")
                         .param("content", "hacked content")
                         .param("syntax", "text"))
                 .andExpect(status().is3xxRedirection())
@@ -283,7 +283,7 @@ class PasteViewControllerTest extends ControllerTestSupport {
         updateSettings(s -> s.setPastebinEnabled(false));
 
         mockMvc.perform(post("/file/paste/edit/" + paste.uuid).with(csrf())
-                        .param("title", "note").param("content", "attempted change").param("syntax", "text"))
+                        .param("title", "note").param("version", "0").param("content", "attempted change").param("syntax", "text"))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/"));
 
@@ -300,7 +300,7 @@ class PasteViewControllerTest extends ControllerTestSupport {
         MockHttpSession session = adminSession();
 
         mockMvc.perform(post("/file/paste/edit/" + paste.uuid).with(csrf()).session(session)
-                        .param("title", "note").param("content", "new content").param("syntax", "text")
+                        .param("title", "note").param("version", "0").param("content", "new content").param("syntax", "text")
                         .param("password", "shouldnt-be-allowed"))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/file/paste/edit/" + paste.uuid));
@@ -314,7 +314,7 @@ class PasteViewControllerTest extends ControllerTestSupport {
         ensureAdminPasswordSet();
         Paste paste = createPaste("note.txt", "content", null, false, false);
         mockMvc.perform(post("/file/paste/edit/" + paste.uuid)
-                        .param("title", "note").param("content", "x"))
+                        .param("title", "note").param("version", "0").param("content", "x"))
                 .andExpect(status().isForbidden());
     }
 
@@ -330,7 +330,7 @@ class PasteViewControllerTest extends ControllerTestSupport {
         MockHttpSession session = adminSession();
 
         mockMvc.perform(post("/file/paste/edit/" + paste.uuid).with(csrf()).session(session)
-                        .param("title", "note")
+                        .param("title", "note").param("version", "0")
                         .param("content", "still secret")
                         .param("syntax", "text")
                         .param("password", "brand-new-pw"))
@@ -357,7 +357,7 @@ class PasteViewControllerTest extends ControllerTestSupport {
         MockHttpSession ownerSession = fileSession(paste.uuid, "old-pw");
 
         mockMvc.perform(post("/file/paste/edit/" + paste.uuid).with(csrf()).session(ownerSession)
-                        .param("title", "secret")
+                        .param("title", "secret").param("version", "0")
                         .param("content", "updated content")
                         .param("syntax", "text")
                         .param("password", "new-pw"))
@@ -394,7 +394,7 @@ class PasteViewControllerTest extends ControllerTestSupport {
         MockHttpSession session = fileSession(paste.uuid, "keep-me");
 
         mockMvc.perform(post("/file/paste/edit/" + paste.uuid).with(csrf()).session(session)
-                        .param("title", "secret")
+                        .param("title", "secret").param("version", "0")
                         .param("content", "new content, same password")
                         .param("syntax", "text"))
                 .andExpect(status().is3xxRedirection())

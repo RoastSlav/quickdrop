@@ -106,7 +106,8 @@ class ApplicationSettingsServiceTest extends QuickdropIntegrationTest {
                         .getBytes(StandardCharsets.UTF_8));
         ApplicationSettingsViewModel vm = new ApplicationSettingsViewModel(applicationSettingsService.getApplicationSettings());
 
-        applicationSettingsService.updateApplicationSettings(vm, null, svgAsPng, false);
+        assertThrows(InvalidLogoException.class,
+                () -> applicationSettingsService.updateApplicationSettings(vm, null, svgAsPng, false));
 
         assertNull(applicationSettingsService.getApplicationSettings().getLogoFileName(),
                 "SVG content sniffed via magic bytes must be rejected even with a spoofed PNG content type");
@@ -118,7 +119,8 @@ class ApplicationSettingsServiceTest extends QuickdropIntegrationTest {
                 "appLogo", "logo.svg", "image/svg+xml", "<svg></svg>".getBytes(StandardCharsets.UTF_8));
         ApplicationSettingsViewModel vm = new ApplicationSettingsViewModel(applicationSettingsService.getApplicationSettings());
 
-        applicationSettingsService.updateApplicationSettings(vm, null, svg, false);
+        assertThrows(InvalidLogoException.class,
+                () -> applicationSettingsService.updateApplicationSettings(vm, null, svg, false));
 
         assertNull(applicationSettingsService.getApplicationSettings().getLogoFileName());
     }
@@ -130,7 +132,8 @@ class ApplicationSettingsServiceTest extends QuickdropIntegrationTest {
                 "appLogo", "logo.svg", "image/png", "not actually svg content".getBytes(StandardCharsets.UTF_8));
         ApplicationSettingsViewModel vm = new ApplicationSettingsViewModel(applicationSettingsService.getApplicationSettings());
 
-        applicationSettingsService.updateApplicationSettings(vm, null, file, false);
+        assertThrows(InvalidLogoException.class,
+                () -> applicationSettingsService.updateApplicationSettings(vm, null, file, false));
 
         assertNull(applicationSettingsService.getApplicationSettings().getLogoFileName());
     }
@@ -142,7 +145,8 @@ class ApplicationSettingsServiceTest extends QuickdropIntegrationTest {
                 "<?xml version=\"1.0\"?><!DOCTYPE html><html></html>".getBytes(StandardCharsets.UTF_8));
         ApplicationSettingsViewModel vm = new ApplicationSettingsViewModel(applicationSettingsService.getApplicationSettings());
 
-        applicationSettingsService.updateApplicationSettings(vm, null, file, false);
+        assertThrows(InvalidLogoException.class,
+                () -> applicationSettingsService.updateApplicationSettings(vm, null, file, false));
 
         assertNull(applicationSettingsService.getApplicationSettings().getLogoFileName());
     }
@@ -153,24 +157,24 @@ class ApplicationSettingsServiceTest extends QuickdropIntegrationTest {
         MockMultipartFile file = new MockMultipartFile("appLogo", "logo.png", "image/png", oversized);
         ApplicationSettingsViewModel vm = new ApplicationSettingsViewModel(applicationSettingsService.getApplicationSettings());
 
-        applicationSettingsService.updateApplicationSettings(vm, null, file, false);
+        assertThrows(InvalidLogoException.class,
+                () -> applicationSettingsService.updateApplicationSettings(vm, null, file, false));
 
         assertNull(applicationSettingsService.getApplicationSettings().getLogoFileName());
     }
 
     @Test
-    void updateApplicationSettings_findingRejectedLogoAlsoDiscardsUnrelatedBundledChanges() {
-        // FINDING, not a regression guard: a rejected logo's early return skips repository.save(), so an unrelated bundled change (e.g. maxFileSize) is silently discarded too. Documents current behavior so a future fix must consciously update this test.
+    void updateApplicationSettings_rejectedLogoLeavesOtherSettingsUnchanged() {
         long originalMax = applicationSettingsService.getMaxFileSize();
         ApplicationSettingsViewModel vm = new ApplicationSettingsViewModel(applicationSettingsService.getApplicationSettings());
         vm.setMaxFileSize(originalMax + 12_345L);
         MockMultipartFile badLogo = new MockMultipartFile(
                 "appLogo", "logo.svg", "image/svg+xml", "<svg></svg>".getBytes(StandardCharsets.UTF_8));
 
-        applicationSettingsService.updateApplicationSettings(vm, null, badLogo, false);
+        assertThrows(InvalidLogoException.class,
+                () -> applicationSettingsService.updateApplicationSettings(vm, null, badLogo, false));
 
-        assertEquals(originalMax, applicationSettingsService.getMaxFileSize(),
-                "current behavior: the unrelated maxFileSize change is discarded along with the rejected logo");
+        assertEquals(originalMax, applicationSettingsService.getMaxFileSize());
     }
 
     @Test

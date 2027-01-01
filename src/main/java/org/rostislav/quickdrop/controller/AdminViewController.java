@@ -11,6 +11,7 @@ import org.rostislav.quickdrop.util.ActivityLogCsv;
 import org.rostislav.quickdrop.util.FileUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.MessageSource;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -26,11 +27,13 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -65,6 +68,7 @@ public class AdminViewController {
 
     /** Number of activity-log entries shown in the dashboard feed. */
     private static final int RECENT_ACTIVITY_LIMIT = 6;
+    private static final MediaType PLAIN_TEXT_UTF8 = new MediaType(MediaType.TEXT_PLAIN, StandardCharsets.UTF_8);
     private static final String ANALYTICS_ATTR = "analytics";
     private static final String PAGE_SIZE_ATTR = "pageSize";
     private static final String QUERY_PARAM = "query";
@@ -80,6 +84,7 @@ public class AdminViewController {
     private final SystemInfoService systemInfoService;
     private final NotificationService notificationService;
     private final ShortLinkService shortLinkService;
+    private final MessageSource messageSource;
 
     public AdminViewController(ApplicationSettingsService applicationSettingsService,
                                AnalyticsService analyticsService,
@@ -89,7 +94,8 @@ public class AdminViewController {
                                SessionService sessionService,
                                SystemInfoService systemInfoService,
                                NotificationService notificationService,
-                               ShortLinkService shortLinkService) {
+                               ShortLinkService shortLinkService,
+                               MessageSource messageSource) {
         this.applicationSettingsService = applicationSettingsService;
         this.analyticsService = analyticsService;
         this.fileQueryService = fileQueryService;
@@ -99,6 +105,7 @@ public class AdminViewController {
         this.systemInfoService = systemInfoService;
         this.notificationService = notificationService;
         this.shortLinkService = shortLinkService;
+        this.messageSource = messageSource;
     }
 
     @GetMapping("/dashboard")
@@ -236,7 +243,12 @@ public class AdminViewController {
         if (validationError != null) {
             return "redirect:settings?error=" + validationError;
         }
-        applicationSettingsService.updateApplicationSettings(settings, settings.getAppPassword(), appLogo, clearLogo);
+        try {
+            applicationSettingsService.updateApplicationSettings(settings, settings.getAppPassword(), appLogo, clearLogo);
+        } catch (InvalidLogoException e) {
+            logger.warn("Logo upload rejected: {}", e.getMessage());
+            return "redirect:settings?error=invalidLogo";
+        }
         if (adminPassword != null && !adminPassword.isBlank()) {
             applicationSettingsService.setAdminPassword(adminPassword);
         }
@@ -253,12 +265,20 @@ public class AdminViewController {
                                                   @RequestParam(value = "clearLogo", required = false, defaultValue = "false") boolean clearLogo,
                                                   @RequestParam(value = "adminPassword", required = false) String adminPassword,
                                                   HttpServletRequest request,
+                                                  Locale locale,
                                                   HttpServletResponse response) {
         String validationError = applySettingsPreprocessing(settings, request);
         if (validationError != null) {
-            return ResponseEntity.badRequest().body(validationErrorMessage(validationError));
+            return ResponseEntity.badRequest().contentType(PLAIN_TEXT_UTF8)
+                    .body(validationErrorMessage(validationError, locale));
         }
-        applicationSettingsService.updateApplicationSettings(settings, settings.getAppPassword(), appLogo, clearLogo);
+        try {
+            applicationSettingsService.updateApplicationSettings(settings, settings.getAppPassword(), appLogo, clearLogo);
+        } catch (InvalidLogoException e) {
+            logger.warn("Logo upload rejected: {}", e.getMessage());
+            return ResponseEntity.badRequest().contentType(PLAIN_TEXT_UTF8)
+                    .body(validationErrorMessage("invalidLogo", locale));
+        }
         if (adminPassword != null && !adminPassword.isBlank()) {
             applicationSettingsService.setAdminPassword(adminPassword);
         }
@@ -337,10 +357,14 @@ public class AdminViewController {
             return "invalidLogStoragePath";
         }
 
-        try {
-            CronExpression.parse(settings.getFileDeletionCron());
-        } catch (IllegalArgumentException ex) {
+        if (!CronExpression.isValidExpression(settings.getFileDeletionCron())
+                || !isBlankOrValidCron(settings.getReputationFeedCron())
+                || !isBlankOrValidCron(settings.getActivityRetentionCron())) {
             return "invalidCron";
+        }
+        // Separate code: this one is edited on the Backups page, not on the settings page.
+        if (!isBlankOrValidCron(settings.getBackupCron())) {
+            return "invalidBackupCron";
         }
         String rawPublicBaseUrl = settings.getPublicBaseUrl();
         if (rawPublicBaseUrl != null && !rawPublicBaseUrl.isBlank()
@@ -349,6 +373,10 @@ public class AdminViewController {
         }
 
         return null;
+    }
+
+    private static boolean isBlankOrValidCron(String cron) {
+        return cron == null || cron.isBlank() || CronExpression.isValidExpression(cron);
     }
 
     // Absolute paths are deliberately allowed (Docker deployments mount /app/files, and
@@ -382,13 +410,15 @@ public class AdminViewController {
         }
     }
 
-    private String validationErrorMessage(String code) {
+    private String validationErrorMessage(String code, Locale locale) {
         return switch (code) {
             case "invalidMaxFileSize" -> "Max file size must be greater than zero";
             case "invalidRetention" -> "File retention must be at least 1 day";
             case "invalidStoragePath" -> "Storage path must be a relative path under the app directory";
             case "invalidLogStoragePath" -> "Log storage path must be a relative path under the app directory";
             case "invalidCron" -> "Invalid cron expression";
+            case "invalidBackupCron" -> messageSource.getMessage("validation.settings.backupCron", null, locale);
+            case "invalidLogo" -> messageSource.getMessage("validation.settings.logo", null, locale);
             case "invalidPublicBaseUrl" -> "Public base URL must start with http:// or https:// and include a valid host";
             default -> "Invalid settings";
         };

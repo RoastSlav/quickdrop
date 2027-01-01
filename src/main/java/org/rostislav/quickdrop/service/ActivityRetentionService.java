@@ -7,6 +7,7 @@ import org.rostislav.quickdrop.model.EventType;
 import org.rostislav.quickdrop.repository.ActivityLogRepository;
 import org.rostislav.quickdrop.storage.StorageService;
 import org.rostislav.quickdrop.util.ActivityLogCsv;
+import org.rostislav.quickdrop.util.CronExpressions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -113,6 +114,8 @@ public class ActivityRetentionService {
             logger.warn("No activity retention cron expression provided; scheduling skipped");
             return;
         }
+        cronExpression = CronExpressions.orDefault(cronExpression,
+                ApplicationSettingsService.DEFAULT_ACTIVITY_RETENTION_CRON, logger);
         if (currentlyEnabled && cronExpression.equals(currentCron)
                 && scheduledTask != null && !scheduledTask.isCancelled()) {
             return;

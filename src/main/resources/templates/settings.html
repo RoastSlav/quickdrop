@@ -139,6 +139,10 @@
                                 <h2 class="text-base font-extrabold tracking-tight"
                                     th:text="#{page.settings.branding.title}">Appearance</h2>
                             </div>
+                            <div class="alert alert-danger"
+                                 th:if="${param.error != null && param.error.contains('invalidLogo')}"
+                                 th:text="#{validation.settings.logo}">Logo not accepted.
+                            </div>
                             <div class="settings-list">
                                 <div class="settings-list-item">
                                     <label class="form-label" for="appName" th:text="#{page.settings.branding.appName}">Application
@@ -496,7 +500,8 @@
                                             <label class="form-label" for="urlhausAuthKey"
                                                    th:text="#{page.settings.features.reputation.urlhaus.authKey}">URLhaus Auth-Key</label>
                                             <input autocomplete="off" class="form-input font-mono" id="urlhausAuthKey"
-                                                   th:field="*{urlhausAuthKey}" type="password"/>
+                                                   th:field="*{urlhausAuthKey}" type="password"
+                                                   th:placeholder="${settings.urlhausAuthKey != null and !#strings.isEmpty(settings.urlhausAuthKey)} ? '••••••••' : ''"/>
                                         </div>
                                     </div>
 
@@ -550,7 +555,8 @@
                                             <label class="form-label" for="safeBrowsingApiKey"
                                                    th:text="#{page.settings.features.reputation.safeBrowsing.apiKey}">Safe Browsing API key</label>
                                             <input autocomplete="off" class="form-input font-mono" id="safeBrowsingApiKey"
-                                                   th:field="*{safeBrowsingApiKey}" type="password"/>
+                                                   th:field="*{safeBrowsingApiKey}" type="password"
+                                                   th:placeholder="${settings.safeBrowsingApiKey != null and !#strings.isEmpty(settings.safeBrowsingApiKey)} ? '••••••••' : ''"/>
                                         </div>
                                     </div>
 
@@ -739,6 +745,11 @@
                                 </div>
                                 <h2 class="text-base font-extrabold tracking-tight"
                                     th:text="#{page.settings.file.title}">Files</h2>
+                            </div>
+
+                            <div class="alert alert-danger"
+                                 th:if="${param.error != null && param.error.contains('invalidBackupCron')}"
+                                 th:text="#{validation.settings.backupCron}">Invalid backup cron expression.
                             </div>
 
                             <div class="alert alert-danger"
@@ -1488,8 +1499,8 @@
                                                   th:text="#{page.settings.storage.sftp.privateKey.hint}">(PEM, optional, leave blank to keep)</span>
                                         </label>
                                         <textarea class="form-input font-mono text-xs" id="sftpPrivateKey"
-                                                  placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" rows="4"
-                                                  th:field="*{sftpPrivateKey}"></textarea>
+                                                  name="sftpPrivateKey" rows="4"
+                                                  th:placeholder="${settings.sftpPrivateKey != null and !#strings.isEmpty(settings.sftpPrivateKey)} ? '••••••••' : '-----BEGIN OPENSSH PRIVATE KEY-----'"></textarea>
                                     </div>
                                     <div class="form-row">
                                         <label class="form-label" for="sftpKnownHosts">
@@ -1740,8 +1751,11 @@
         var validPanels = ['appearance', 'features', 'files', 'security', 'notifications', 'storage', 'about'];
         var stored = sessionStorage.getItem('settingsPanel');
         var hash = window.location.hash.replace('#', '').replace('panel-', '');
-        var initial = errorParam.includes('invalidCron')
-            ? 'files'
+        var errorPanel = errorParam.includes('invalidLogo')
+            ? 'appearance'
+            : (errorParam.includes('invalidCron') || errorParam.includes('invalidBackupCron') ? 'files' : null);
+        var initial = errorPanel
+            ? errorPanel
             : (validPanels.includes(hash) ? hash : (stored && validPanels.includes(stored) ? stored : 'appearance'));
         switchPanel(initial);
 

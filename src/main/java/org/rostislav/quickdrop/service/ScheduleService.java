@@ -7,6 +7,7 @@ import org.rostislav.quickdrop.entity.Upload;
 import org.rostislav.quickdrop.repository.ShortLinkRepository;
 import org.rostislav.quickdrop.repository.UploadRepository;
 import org.rostislav.quickdrop.storage.StorageService;
+import org.rostislav.quickdrop.util.CronExpressions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
@@ -103,6 +104,8 @@ public class ScheduleService {
             logger.warn("No cron expression provided; cleanup scheduling skipped");
             return;
         }
+        cronExpression = CronExpressions.orDefault(cronExpression,
+                ApplicationSettingsService.DEFAULT_FILE_DELETION_CRON, logger);
 
         if (cronExpression.equals(currentCron) && maxFileLifeTime == currentMaxFileLifeTime
                 && scheduledTask != null && !scheduledTask.isCancelled()) {

@@ -7,6 +7,7 @@ import org.flywaydb.core.api.FlywayException;
 import org.flywaydb.core.api.MigrationState;
 import org.rostislav.quickdrop.model.EventType;
 import org.rostislav.quickdrop.util.AppPaths;
+import org.rostislav.quickdrop.util.CronExpressions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -135,6 +136,8 @@ public class BackupService {
             logger.warn("Backup schedule enabled but no cron expression provided; scheduling skipped");
             return;
         }
+        cronExpression = CronExpressions.orDefault(cronExpression,
+                ApplicationSettingsService.DEFAULT_BACKUP_CRON, logger);
         if (cronExpression.equals(currentCron) && currentScheduleEnabled
                 && scheduledTask != null && !scheduledTask.isCancelled()) {
             return;

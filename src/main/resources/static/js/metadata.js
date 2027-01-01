@@ -423,6 +423,7 @@
                 const text = await file.text();
                 const parser = new DOMParser();
                 const doc = parser.parseFromString(text, "image/svg+xml");
+                if (doc.querySelector("parsererror")) throw new Error("Invalid SVG");
 
                 doc.querySelectorAll("metadata").forEach((n) => n.remove());
 
@@ -435,8 +436,7 @@
                     "i:pgf",
                 ];
                 editorNamespaces.forEach((ns) => {
-                    doc.querySelectorAll(`[${ns}\\:*]`).forEach((n) => n.remove());
-                    doc.querySelectorAll(`*[*|*]`).forEach((el) => {
+                    doc.querySelectorAll("*").forEach((el) => {
                         Array.from(el.attributes).forEach((attr) => {
                             if (attr.name.startsWith(`${ns}:`)) el.removeAttribute(attr.name);
                         });
@@ -554,8 +554,8 @@
             }
 
             const arrayBuffer = await file.arrayBuffer();
+            // Loading throws for an encrypted PDF, which pdf-lib cannot decrypt: saving it would corrupt the file.
             const pdfDoc = await PDFLib.PDFDocument.load(arrayBuffer, {
-                ignoreEncryption: true,
                 updateMetadata: false,
             });
 

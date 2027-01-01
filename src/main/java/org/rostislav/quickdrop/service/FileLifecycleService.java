@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import org.rostislav.quickdrop.storage.StorageService;
 
@@ -56,6 +57,7 @@ public class FileLifecycleService {
     private final PasswordEncoder passwordEncoder;
     private final StorageService storageService;
     private final FileQueryService fileQueryService;
+    private final TransactionTemplate transactionTemplate;
 
     public FileLifecycleService(UploadRepository uploadRepository,
                                 ActivityLogRepository activityLogRepository,
@@ -66,7 +68,8 @@ public class FileLifecycleService {
                                 FileDownloadService fileDownloadService,
                                 PasswordEncoder passwordEncoder,
                                 StorageService storageService,
-                                FileQueryService fileQueryService) {
+                                FileQueryService fileQueryService,
+                                TransactionTemplate transactionTemplate) {
         this.uploadRepository = uploadRepository;
         this.activityLogRepository = activityLogRepository;
         this.notificationService = notificationService;
@@ -77,44 +80,81 @@ public class FileLifecycleService {
         this.passwordEncoder = passwordEncoder;
         this.storageService = storageService;
         this.fileQueryService = fileQueryService;
+        this.transactionTemplate = transactionTemplate;
     }
 
     /**
-     * Deletes the file at the storage path identified by {@code uuid}.
+     * Deletes an upload from both the database (soft-delete) and storage.
      *
-     * <p>A missing file is treated as a successful deletion (idempotent) so callers do
-     * not need to check existence beforehand.
+     * <p>The soft-delete and the removal of the upload's share links are committed first, then
+     * the bytes are deleted outside any transaction, so a record never stays live after its
+     * bytes are gone. If storage cannot delete them the record is restored (share links stay
+     * revoked) and {@code false} is returned, so the deletion can be retried.
      *
-     * @return {@code true} if the file was deleted or was already absent; {@code false} on I/O error
+     * @return {@code true} if the upload is soft-deleted and its bytes are gone
      */
-    public boolean deleteFileFromFileSystem(String uuid) {
-        return storageService.delete(uuid);
-    }
-
-    /**
-     * Deletes the file from both the filesystem and the database (soft-delete) in one call.
-     *
-     * <p>The filesystem deletion is attempted first; if it fails, the database record is left
-     * intact and {@code false} is returned so the caller can surface the error to the user.
-     *
-     * @return {@code true} if both the filesystem and database operations succeeded
-     */
-    @Transactional
     @CacheEvict(value = {"publicFiles", "adminFiles", "adminDeletedFiles", "adminPastes", "adminDeletedPastes", "analytics"}, allEntries = true)
     public boolean deleteFileFromDatabaseAndFileSystem(String uuid, String ipAddress, String userAgent) {
-        boolean fsRemoved = deleteFileFromFileSystem(uuid);
-        if (!fsRemoved) {
-            logger.error("Failed to delete file from file system: {}", uuid);
-            return false;
-        }
-
-        boolean dbRemoved = removeFileFromDatabase(uuid, ipAddress, userAgent);
-        if (!dbRemoved) {
+        if (uploadRepository.findByUUID(uuid).isEmpty()) {
             logger.info("File not found in database for deletion: {}", uuid);
             return false;
         }
 
+        boolean marked = Boolean.TRUE.equals(transactionTemplate.execute(status -> markDeleted(uuid)));
+
+        if (!deleteFromStorage(uuid)) {
+            logger.error("Failed to delete file from storage: {}", uuid);
+            if (marked) {
+                restore(uuid);
+            }
+            return false;
+        }
+
+        if (marked) {
+            try {
+                transactionTemplate.executeWithoutResult(status -> uploadRepository.findByUUID(uuid)
+                        .ifPresent(upload -> recordDeletion(upload, ipAddress, userAgent)));
+            } catch (RuntimeException e) {
+                logger.error("File {} was deleted but the deletion could not be logged", uuid, e);
+            }
+        }
         return true;
+    }
+
+    private boolean markDeleted(String uuid) {
+        Upload upload = uploadRepository.findByUUID(uuid).orElse(null);
+        if (upload == null || upload.deleted) {
+            return false;
+        }
+        shortLinkService.purgeLinksForUpload(upload);
+        upload.deleted = true;
+        uploadRepository.save(upload);
+        return true;
+    }
+
+    private boolean deleteFromStorage(String uuid) {
+        try {
+            return storageService.delete(uuid);
+        } catch (RuntimeException e) {
+            logger.error("Storage failed while deleting {}", uuid, e);
+            return false;
+        }
+    }
+
+    private void restore(String uuid) {
+        try {
+            transactionTemplate.executeWithoutResult(status -> uploadRepository.findByUUID(uuid).ifPresent(upload -> {
+                upload.deleted = false;
+                uploadRepository.save(upload);
+            }));
+        } catch (RuntimeException e) {
+            logger.error("Could not restore the record of {}; its bytes are still in storage", uuid, e);
+        }
+    }
+
+    private void recordDeletion(Upload upload, String ipAddress, String userAgent) {
+        notificationService.notifyFileAction(upload, EventType.DELETION);
+        activityLogRepository.save(new ActivityLog(upload, EventType.DELETION, ipAddress, userAgent));
     }
 
     /**
@@ -152,8 +192,7 @@ public class FileLifecycleService {
             return true;
         }
 
-        notificationService.notifyFileAction(upload, EventType.DELETION);
-        activityLogRepository.save(new ActivityLog(upload, EventType.DELETION, ipAddress, userAgent));
+        recordDeletion(upload, ipAddress, userAgent);
 
         shortLinkService.purgeLinksForUpload(upload);
 

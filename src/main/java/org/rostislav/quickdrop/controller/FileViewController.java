@@ -14,6 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
@@ -159,7 +160,9 @@ public class FileViewController {
                 return REDIRECT_FILE_PASSWORD_PREFIX + uuid;
             }
 
-            pasteService.logPasteView(uuid, request);
+            if (!HttpMethod.HEAD.matches(request.getMethod())) {
+                pasteService.logPasteView(uuid, request);
+            }
             populateModelAttributes(fileEntity, model, request);
             model.addAttribute("pasteContent", pasteContent);
             model.addAttribute("isMarkdownPaste", fileEntity.name != null && fileEntity.name.toLowerCase(Locale.ROOT).endsWith(".md"));

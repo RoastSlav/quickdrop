@@ -43,8 +43,6 @@ class FileDownloadServiceTest {
     @Mock
     private EncryptionService encryptionService;
     @Mock
-    private SvgRasterizationService svgRasterizationService;
-    @Mock
     private ShortLinkRepository shareTokenRepository;
     @Mock
     private ActivityLogRepository activityLogRepository;
@@ -59,7 +57,7 @@ class FileDownloadServiceTest {
 
     private FileDownloadService newService() {
         return new FileDownloadService(uploadRepository, applicationSettingsService, encryptionService,
-                svgRasterizationService, shareTokenRepository, activityLogRepository, notificationService,
+                shareTokenRepository, activityLogRepository, notificationService,
                 fileQueryService, storageService, storageHealthService);
     }
 
@@ -301,7 +299,7 @@ class FileDownloadServiceTest {
     }
 
     @Test
-    void previewFile_svgRasterization_success() throws Exception {
+    void previewFile_svg_keepsTypeAndName() throws Exception {
         StoredFile svg = file("u", "diagram.svg", false);
         when(storageHealthService.isStorageDown()).thenReturn(false);
         when(uploadRepository.findByUUID("u")).thenReturn(java.util.Optional.of(svg));
@@ -309,29 +307,11 @@ class FileDownloadServiceTest {
         when(applicationSettingsService.getMaxPreviewSizeBytes()).thenReturn(Long.MAX_VALUE);
         when(fileQueryService.getFilePasswordFromSessionToken(any())).thenReturn(null);
         when(storageService.getInputStream("u")).thenReturn(new ByteArrayInputStream("<svg/>".getBytes()));
-        when(svgRasterizationService.rasterizeToPng(any())).thenReturn(new byte[]{9, 9});
 
         ResponseEntity<StreamingResponseBody> response = newService().previewFile("u", request(), false);
 
-        assertEquals(200, response.getStatusCode().value());
-        assertEquals("image/png", response.getHeaders().getFirst("Content-Type"));
-        assertEquals("inline; filename=\"diagram.svg.png\"; filename*=UTF-8''diagram.svg.png", response.getHeaders().getFirst("Content-Disposition"));
-    }
-
-    @Test
-    void previewFile_svgRasterization_failure_returns415() throws Exception {
-        StoredFile svg = file("u", "evil.svg", false);
-        when(storageHealthService.isStorageDown()).thenReturn(false);
-        when(uploadRepository.findByUUID("u")).thenReturn(java.util.Optional.of(svg));
-        when(applicationSettingsService.isPreviewEnabled()).thenReturn(true);
-        when(applicationSettingsService.getMaxPreviewSizeBytes()).thenReturn(Long.MAX_VALUE);
-        when(fileQueryService.getFilePasswordFromSessionToken(any())).thenReturn(null);
-        when(storageService.getInputStream("u")).thenReturn(new ByteArrayInputStream("<svg/>".getBytes()));
-        when(svgRasterizationService.rasterizeToPng(any())).thenThrow(new IOException("malformed"));
-
-        ResponseEntity<StreamingResponseBody> response = newService().previewFile("u", request(), false);
-
-        assertEquals(415, response.getStatusCode().value());
+        assertEquals("image/svg+xml", response.getHeaders().getFirst("Content-Type"));
+        assertEquals("inline; filename=\"diagram.svg\"; filename*=UTF-8''diagram.svg", response.getHeaders().getFirst("Content-Disposition"));
     }
 
     @Test
@@ -557,7 +537,7 @@ class FileDownloadServiceTest {
         UploadShareLink token = new UploadShareLink("tok12", file, null, 3);
         token.shareKeyHash = "hash";
         FileDownloadService service = new FileDownloadService(uploadRepository, applicationSettingsService,
-                encryptionService, svgRasterizationService, shareTokenRepository, activityLogRepository,
+                encryptionService, shareTokenRepository, activityLogRepository,
                 notificationService, fileQueryService,
                 new LocalStorageService(() -> dir.resolve("unmounted").toString()), storageHealthService);
 

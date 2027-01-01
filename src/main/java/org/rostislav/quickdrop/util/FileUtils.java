@@ -256,13 +256,13 @@ public class FileUtils {
         return CSV_TSV_EXTENSIONS.stream().anyMatch(lower::endsWith);
     }
 
-    /** SVG returns {@code image/png} (rasterized on preview), not {@code image/svg+xml}. */
+    /** SVG is served as uploaded: rasterizing it here lets nested {@code <use>} elements exhaust the heap. */
     public static String guessContentType(String fileName, boolean isImage, boolean isText, boolean isPdf) {
         if (isImage) {
             if (fileName.toLowerCase().endsWith(".webp")) return "image/webp";
             if (fileName.toLowerCase().endsWith(".gif")) return "image/gif";
             if (fileName.toLowerCase().endsWith(".png")) return "image/png";
-            if (fileName.toLowerCase().endsWith(".svg")) return "image/png";
+            if (fileName.toLowerCase().endsWith(".svg")) return "image/svg+xml";
             return "image/jpeg";
         }
         if (isPdf) {

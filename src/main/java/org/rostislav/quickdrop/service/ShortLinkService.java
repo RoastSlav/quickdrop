@@ -15,9 +15,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import static org.rostislav.quickdrop.util.FileUtils.validateShareToken;
@@ -141,16 +144,16 @@ public class ShortLinkService {
     }
 
     /**
-     * Revokes the upload-share link with the given id: deletes its sidecar file (if
-     * present) and removes the link record.
+     * Revokes the upload-share link with the given id: removes the link record, then
+     * deletes its sidecar file (if present).
      *
      * @return the upload the link pointed at, so the caller can write an audit log entry —
      *         empty if the link id doesn't exist or its upload reference is already gone
      */
     public Optional<Upload> revokeUploadLink(Long id) {
         return shortLinkRepository.findUploadLinkById(id).map(link -> {
-            fileDownloadService.deleteShareSidecar(link);
             shortLinkRepository.delete(link);
+            fileDownloadService.deleteShareSidecar(link);
             logger.info("Share link {} revoked by admin", link.code);
             return link.upload;
         });
@@ -158,11 +161,33 @@ public class ShortLinkService {
 
     /**
      * Deletes every share link (and any encrypted sidecar) pointing at {@code upload}.
-     * Called when the upload itself is deleted.
+     * Called when the upload itself is deleted. Inside a transaction, the sidecars are
+     * deleted only once it has committed.
      */
     public void purgeLinksForUpload(Upload upload) {
-        shortLinkRepository.findAllByFile(upload).forEach(fileDownloadService::deleteShareSidecar);
+        List<UploadShareLink> links = shortLinkRepository.findAllByFile(upload);
         shortLinkRepository.deleteAllByFile(upload);
+
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            deleteSidecars(links);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                deleteSidecars(links);
+            }
+        });
+    }
+
+    private void deleteSidecars(List<UploadShareLink> links) {
+        for (UploadShareLink link : links) {
+            try {
+                fileDownloadService.deleteShareSidecar(link);
+            } catch (RuntimeException e) {
+                logger.warn("Failed to delete the share sidecar of link {}", link.code, e);
+            }
+        }
     }
 
     /**

@@ -355,8 +355,8 @@ public class FileDownloadService {
                     .orElse(shareTokenEntity);
         }
         if (!validateShareToken(shareTokenEntity)) {
-            deleteShareSidecar(shareTokenEntity);
             shortLinkRepository.deleteByIdTransactional(shareTokenEntity.getId());
+            deleteShareSidecar(shareTokenEntity);
         }
         logger.info("Share token updated. Upload streamed successfully: {}", upload.name);
     }

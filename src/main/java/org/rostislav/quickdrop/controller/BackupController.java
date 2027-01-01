@@ -14,6 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.rostislav.quickdrop.entity.ApplicationSettingsEntity;
@@ -32,6 +33,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 
 import static org.rostislav.quickdrop.util.FileUtils.formatFileSize;
@@ -226,7 +228,8 @@ public class BackupController {
         }
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + resolved.getFileName() + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename(resolved.getFileName().toString(), StandardCharsets.UTF_8).build().toString())
                 .body(new FileSystemResource(resolved));
     }
 }

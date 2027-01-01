@@ -10,6 +10,8 @@ import org.rostislav.quickdrop.service.*;
 import org.rostislav.quickdrop.util.FileUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.MessageSource;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -72,6 +74,7 @@ public class FileRestController {
     private final AsyncFileMergeService asyncFileMergeService;
     private final ApplicationSettingsService applicationSettingsService;
     private final QrCodeService qrCodeService;
+    private final MessageSource messageSource;
 
     public FileRestController(FileQueryService fileQueryService,
                               FileLifecycleService fileLifecycleService,
@@ -79,7 +82,8 @@ public class FileRestController {
                               SessionService sessionService,
                               AsyncFileMergeService asyncFileMergeService,
                               ApplicationSettingsService applicationSettingsService,
-                              QrCodeService qrCodeService) {
+                              QrCodeService qrCodeService,
+                              MessageSource messageSource) {
         this.fileQueryService = fileQueryService;
         this.fileLifecycleService = fileLifecycleService;
         this.fileDownloadService = fileDownloadService;
@@ -87,6 +91,16 @@ public class FileRestController {
         this.asyncFileMergeService = asyncFileMergeService;
         this.applicationSettingsService = applicationSettingsService;
         this.qrCodeService = qrCodeService;
+        this.messageSource = messageSource;
+    }
+
+    private static boolean isLongerThan(String value, int maxLength) {
+        return value != null && value.length() > maxLength;
+    }
+
+    private ResponseEntity<?> badRequest(String messageKey, Object... args) {
+        return ResponseEntity.badRequest().body(Map.of(
+                ERROR_KEY, messageSource.getMessage(messageKey, args, LocaleContextHolder.getLocale())));
     }
 
     /**
@@ -95,6 +109,10 @@ public class FileRestController {
      * comfortably under this.
      */
     private static final int MAX_MANIFEST_LENGTH = 1024 * 1024;
+
+    // These are held in memory for as long as an upload is unfinished.
+    private static final int MAX_NAME_LENGTH = 512;
+    private static final int MAX_DESCRIPTION_LENGTH = 1000;
 
     private static String sanitizeArchiveManifest(String manifest, boolean isArchiveUpload) {
         if (!isArchiveUpload || manifest == null || manifest.isBlank()) {
@@ -143,6 +161,15 @@ public class FileRestController {
         if (fileName == null || fileName.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of(ERROR_KEY, "fileName is required."));
         }
+        if (isLongerThan(fileName, MAX_NAME_LENGTH)) {
+            return badRequest("validation.upload.fileNameTooLong", MAX_NAME_LENGTH);
+        }
+        if (isLongerThan(archiveName, MAX_NAME_LENGTH)) {
+            return badRequest("validation.upload.archiveNameTooLong", MAX_NAME_LENGTH);
+        }
+        if (isLongerThan(description, MAX_DESCRIPTION_LENGTH)) {
+            return badRequest("validation.upload.descriptionTooLong", MAX_DESCRIPTION_LENGTH);
+        }
         // Fails an honest client at the first chunk instead of after staging the whole upload;
         // AsyncFileMergeService still measures what actually arrives, for the other kind.
         long maxFileSize = applicationSettingsService.getMaxFileSize();
@@ -152,6 +179,9 @@ public class FileRestController {
         }
         if (totalChunks <= 0) {
             return ResponseEntity.badRequest().body(Map.of(ERROR_KEY, "totalChunks must be greater than zero."));
+        }
+        if (totalChunks > AsyncFileMergeService.MAX_TOTAL_CHUNKS) {
+            return badRequest("validation.upload.tooManyChunks", AsyncFileMergeService.MAX_TOTAL_CHUNKS);
         }
         if (chunkNumber < 0 || chunkNumber >= totalChunks) {
             return ResponseEntity.badRequest().body(Map.of(ERROR_KEY, "chunkNumber must be between 0 and totalChunks - 1."));
@@ -169,6 +199,11 @@ public class FileRestController {
                 return ResponseEntity.badRequest().body("{\"error\": \"Upload passwords are disabled\"}");
             }
 
+            boolean hasPassword = password != null && !password.isBlank();
+            if (hasPassword && FileUtils.isPasswordTooLong(password)) {
+                return badRequest("validation.upload.passwordTooLong", FileUtils.MAX_PASSWORD_BYTES);
+            }
+
             boolean adminSession = sessionService.hasValidAdminSession(request);
             boolean allowKeepIndefinitely = !applicationSettingsService.isKeepIndefinitelyAdminOnly() || adminSession;
             boolean keepIndefinitelyValue = allowKeepIndefinitely && Boolean.TRUE.equals(keepIndefinitely);
@@ -179,7 +214,7 @@ public class FileRestController {
             String uploaderIp = requesterInfo.ipAddress();
             String uploaderUserAgent = requesterInfo.userAgent();
 
-            String effectivePassword = uploadPasswordEnabled ? password : null;
+            String effectivePassword = uploadPasswordEnabled && hasPassword ? password : null;
 
             if (archiveManifest != null && archiveManifest.length() > MAX_MANIFEST_LENGTH) {
                 return ResponseEntity.badRequest().body(Map.of(

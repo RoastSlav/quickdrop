@@ -3,6 +3,7 @@ package org.rostislav.quickdrop.service;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.rostislav.quickdrop.entity.ApplicationSettingsEntity;
+import org.rostislav.quickdrop.entity.StoredFile;
 import org.rostislav.quickdrop.entity.Upload;
 import org.rostislav.quickdrop.model.UploadRequest;
 import org.rostislav.quickdrop.repository.ApplicationSettingsRepository;
@@ -297,6 +298,46 @@ class AsyncFileMergeServiceTest extends QuickdropIntegrationTest {
         assertTrue(leftover == null || leftover.length == 0,
                 "abortUpload must remove all temp chunk files for the upload: " +
                         (leftover == null ? "" : Arrays.toString(leftover)));
+    }
+
+    @Test
+    @Timeout(30)
+    void archiveManifestOfAPendingUploadIsStagedOnDiskAndStillSaved() throws Exception {
+        String uploadId = UUID.randomUUID().toString();
+        String manifest = "[{\"path\":\"photos/a.txt\",\"size\":3,\"type\":\"file\"}]";
+        UploadRequest first = baseRequest(uploadId, "photos.zip", 2, 6);
+        first.archiveUpload = true;
+        first.archiveName = "photos";
+        first.archiveManifest = manifest;
+        asyncFileMergeService.submitChunk(first, chunk("AAA".getBytes(StandardCharsets.UTF_8)), 0, false);
+
+        Object task = mergeTasksField().get(uploadId);
+        UploadRequest held = (UploadRequest) ReflectionTestUtils.getField(task, "request");
+        assertNull(held.archiveManifest, "a pending upload must not keep its manifest in memory");
+
+        Upload saved = asyncFileMergeService.submitChunk(baseRequest(uploadId, "photos.zip", 2, 6),
+                chunk("BBB".getBytes(StandardCharsets.UTF_8)), 1);
+
+        assertEquals(manifest, ((StoredFile) saved).archiveManifest);
+        File[] leftover = storageDir.resolve(".upload-chunks").toFile()
+                .listFiles((dir, name) -> name.startsWith(uploadId));
+        assertEquals(0, leftover.length, Arrays.toString(leftover));
+    }
+
+    @Test
+    @Timeout(30)
+    void abortUploadRemovesTheStagedManifest() throws Exception {
+        String uploadId = UUID.randomUUID().toString();
+        UploadRequest request = baseRequest(uploadId, "photos.zip", 2, 6);
+        request.archiveUpload = true;
+        request.archiveManifest = "[]";
+        asyncFileMergeService.submitChunk(request, chunk("AAA".getBytes(StandardCharsets.UTF_8)), 0, false);
+
+        asyncFileMergeService.abortUpload(uploadId);
+
+        File[] leftover = storageDir.resolve(".upload-chunks").toFile()
+                .listFiles((dir, name) -> name.startsWith(uploadId));
+        assertEquals(0, leftover.length, Arrays.toString(leftover));
     }
 
     @Test

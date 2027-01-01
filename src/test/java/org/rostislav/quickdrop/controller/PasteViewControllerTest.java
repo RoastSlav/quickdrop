@@ -6,6 +6,7 @@ import org.rostislav.quickdrop.entity.StoredFile;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.annotation.DirtiesContext;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -164,6 +165,31 @@ class PasteViewControllerTest extends ControllerTestSupport {
 
         assertTrue(pasteRepository.findAll().stream().noneMatch(p -> "t.txt".equals(p.name)),
                 "paste must not be created when a password was submitted with upload passwords disabled");
+    }
+
+    @Test
+    void createPaste_passwordOver72Bytes_isRejectedWithAMessage() throws Exception {
+        ensureAdminPasswordSet();
+        mockMvc.perform(post("/file/paste").with(csrf())
+                        .param("title", "long-password").param("content", "c").param("password", "é".repeat(37)))
+                .andExpect(redirectedUrl("/file/paste/new"))
+                .andExpect(flash().attribute("pasteError", containsString("72")));
+
+        assertTrue(pasteRepository.findAll().stream().noneMatch(p -> "long-password.txt".equals(p.name)));
+    }
+
+    @Test
+    void updatePaste_passwordOver72Bytes_isRejectedWithAMessage() throws Exception {
+        ensureAdminPasswordSet();
+        Paste paste = createPaste("note.txt", "old content", null, false, false);
+
+        mockMvc.perform(post("/file/paste/edit/" + paste.uuid).with(csrf()).session(adminSession())
+                        .param("title", "note").param("content", "new content")
+                        .param("password", "p".repeat(73)))
+                .andExpect(redirectedUrl("/file/paste/edit/" + paste.uuid))
+                .andExpect(flash().attribute("pasteError", containsString("72")));
+
+        assertEquals("old content", java.nio.file.Files.readString(storageDir.resolve(paste.uuid)));
     }
 
     @Test

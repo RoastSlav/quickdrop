@@ -15,6 +15,7 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
@@ -26,6 +27,9 @@ import java.util.Set;
  * validation, streaming, and formatting.
  */
 public class FileUtils {
+    /** BCrypt refuses to hash anything longer. */
+    public static final int MAX_PASSWORD_BYTES = 72;
+
     private static final Logger logger = LoggerFactory.getLogger(FileUtils.class);
     private static final ObjectMapper MANIFEST_MAPPER = new ObjectMapper();
 
@@ -336,5 +340,9 @@ public class FileUtils {
             logger.warn("Unreadable archive manifest: {}", e.getMessage());
             return ArchiveSummary.EMPTY;
         }
+    }
+
+    public static boolean isPasswordTooLong(String password) {
+        return password != null && password.getBytes(StandardCharsets.UTF_8).length > MAX_PASSWORD_BYTES;
     }
 }

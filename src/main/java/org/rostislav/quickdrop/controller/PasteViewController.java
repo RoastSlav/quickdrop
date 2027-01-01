@@ -7,8 +7,11 @@ import org.rostislav.quickdrop.service.ApplicationSettingsService;
 import org.rostislav.quickdrop.service.FileQueryService;
 import org.rostislav.quickdrop.service.PasteService;
 import org.rostislav.quickdrop.service.SessionService;
+import org.rostislav.quickdrop.util.FileUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.MessageSource;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.*;
@@ -46,15 +49,23 @@ public class PasteViewController {
     private final PasteService pasteService;
     private final ApplicationSettingsService applicationSettingsService;
     private final SessionService sessionService;
+    private final MessageSource messageSource;
 
     public PasteViewController(FileQueryService fileQueryService,
                                PasteService pasteService,
                                ApplicationSettingsService applicationSettingsService,
-                               SessionService sessionService) {
+                               SessionService sessionService,
+                               MessageSource messageSource) {
         this.fileQueryService = fileQueryService;
         this.pasteService = pasteService;
         this.applicationSettingsService = applicationSettingsService;
         this.sessionService = sessionService;
+        this.messageSource = messageSource;
+    }
+
+    private String passwordTooLongMessage() {
+        return messageSource.getMessage("validation.upload.passwordTooLong",
+                new Object[]{FileUtils.MAX_PASSWORD_BYTES}, LocaleContextHolder.getLocale());
     }
 
     @GetMapping("/new")
@@ -134,6 +145,10 @@ public class PasteViewController {
             redirectAttributes.addFlashAttribute(PASTE_ERROR_ATTR, "Upload passwords are disabled.");
             return REDIRECT_PASTE_NEW;
         }
+        if (password != null && !password.isBlank() && FileUtils.isPasswordTooLong(password)) {
+            redirectAttributes.addFlashAttribute(PASTE_ERROR_ATTR, passwordTooLongMessage());
+            return REDIRECT_PASTE_NEW;
+        }
 
         try {
             Upload created = pasteService.createPaste(title, content, syntax, keepIndefinitely, password, immutable, editOnly, request);
@@ -175,6 +190,10 @@ public class PasteViewController {
         }
         if (!applicationSettingsService.isUploadPasswordEnabled() && password != null && !password.isBlank()) {
             redirectAttributes.addFlashAttribute(PASTE_ERROR_ATTR, "Upload passwords are disabled.");
+            return REDIRECT_PASTE_EDIT_PREFIX + uuid;
+        }
+        if (password != null && !password.isBlank() && FileUtils.isPasswordTooLong(password)) {
+            redirectAttributes.addFlashAttribute(PASTE_ERROR_ATTR, passwordTooLongMessage());
             return REDIRECT_PASTE_EDIT_PREFIX + uuid;
         }
 

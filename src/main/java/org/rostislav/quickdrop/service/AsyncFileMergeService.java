@@ -643,7 +643,12 @@ public class AsyncFileMergeService {
             if (uuid == null) {
                 return;
             }
-            boolean existed = storageService.exists(uuid);
+            boolean existed = true;
+            try {
+                existed = storageService.exists(uuid);
+            } catch (UncheckedIOException e) {
+                logger.warn("Cannot check for a partial storage object of upload {}", request.fileName, e);
+            }
             if (storageService.delete(uuid)) {
                 if (!existed) {
                     logger.info("No committed partial storage object found for upload {}", request.fileName);

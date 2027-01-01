@@ -21,6 +21,7 @@ import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBo
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
@@ -199,10 +200,11 @@ public class FileDownloadService {
      *
      * <p>For password-encrypted shares the re-encrypted sidecar is read using the per-share
      * key from the HTTP session. If the sidecar is missing, the broken token is deleted and
-     * {@code null} is returned. Evicts {@code adminFiles} and {@code analytics} caches so
-     * dashboards reflect the updated download count.
+     * {@code null} is returned; if storage cannot be checked, the token is kept. Evicts
+     * {@code adminFiles} and {@code analytics} caches so dashboards reflect the updated
+     * download count.
      *
-     * @return the streaming body, or {@code null} if the token is invalid or the sidecar is missing
+     * @return the streaming body, or {@code null} if the token is invalid or the file cannot be served
      */
     @CacheEvict(value = {"adminFiles", "analytics"}, allEntries = true)
     public StreamingResponseBody streamFileByShareToken(UploadShareLink shareTokenEntity, HttpServletRequest request) {
@@ -217,12 +219,18 @@ public class FileDownloadService {
         Upload upload = shareTokenEntity.upload;
         String sidecarKey = null;
         String shareKey = null;
+        String plainKey = null;
 
         if (shareTokenEntity.shareKeyHash != null) {
             sidecarKey = upload.uuid + "-share-" + shareTokenEntity.code;
-            if (!storageService.exists(sidecarKey)) {
-                logger.warn("Sidecar missing for token {}, deleting broken token", shareTokenEntity.code);
-                shortLinkRepository.deleteByIdTransactional(shareTokenEntity.getId());
+            try {
+                if (!storageService.exists(sidecarKey)) {
+                    logger.warn("Sidecar missing for token {}, deleting broken token", shareTokenEntity.code);
+                    shortLinkRepository.deleteByIdTransactional(shareTokenEntity.getId());
+                    return null;
+                }
+            } catch (UncheckedIOException e) {
+                logger.warn("Share download rejected, cannot check sidecar for token {}", shareTokenEntity.code, e);
                 return null;
             }
             // Enforce key auth server-side BEFORE claiming a download slot so an
@@ -230,6 +238,15 @@ public class FileDownloadService {
             shareKey = (String) request.getSession().getAttribute("share-key-" + shareTokenEntity.code);
             if (shareKey == null) {
                 logger.warn("Share download blocked: no session key for token {}", shareTokenEntity.code);
+                return null;
+            }
+        } else {
+            // Legacy "-decrypted" sidecar (local storage only); fall back to the main file
+            String legacyKey = upload.uuid + "-decrypted";
+            try {
+                plainKey = storageService.exists(legacyKey) ? legacyKey : upload.uuid;
+            } catch (UncheckedIOException e) {
+                logger.warn("Share download rejected, cannot check storage for token {}", shareTokenEntity.code, e);
                 return null;
             }
         }
@@ -274,9 +291,7 @@ public class FileDownloadService {
             };
         } else {
             logHistory(upload, request, EventType.SHARE_DOWNLOAD);
-            // Legacy "-decrypted" sidecar (local storage only); fall back to the main file
-            String legacyKey = upload.uuid + "-decrypted";
-            String streamKey = storageService.exists(legacyKey) ? legacyKey : upload.uuid;
+            final String streamKey = plainKey;
             return outputStream -> {
                 try (InputStream in = storageService.getInputStream(streamKey)) {
                     byte[] buffer = new byte[8192];

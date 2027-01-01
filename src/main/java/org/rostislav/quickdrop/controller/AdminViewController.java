@@ -404,8 +404,10 @@ public class AdminViewController {
 
     @PostMapping("/logout")
     public String logout(HttpServletRequest request) {
-        RequesterInfo info = FileUtils.getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
-        analyticsService.logEvent(EventType.ADMIN_LOGOUT, info.ipAddress(), info.userAgent());
+        if (sessionService.hasValidAdminSession(request)) {
+            RequesterInfo info = FileUtils.getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
+            analyticsService.logEvent(EventType.ADMIN_LOGOUT, info.ipAddress(), info.userAgent());
+        }
         sessionService.invalidateAdminSession(request);
         HttpSession session = request.getSession(false);
         if (session != null) {

@@ -92,4 +92,18 @@ class UrlNormalizationServiceTest {
         NormalizedUrl result = service.normalize("javascript:alert(1)");
         assertEquals("javascript:alert(1)", result.absoluteForm());
     }
+
+    @Test
+    void nonAsciiCharactersArePercentEncoded() {
+        NormalizedUrl result = service.normalize("example.com/wiki/Пример?q=é");
+        String expected = "https://example.com/wiki/%D0%9F%D1%80%D0%B8%D0%BC%D0%B5%D1%80?q=%C3%A9";
+        assertEquals(expected, result.absoluteForm());
+        assertEquals(expected, result.uri().toString());
+    }
+
+    @Test
+    void inputTooLongOncePercentEncodedThrows() {
+        String longUrl = "example.com/" + "я".repeat(400);
+        assertThrows(InvalidUrlException.class, () -> service.normalize(longUrl));
+    }
 }

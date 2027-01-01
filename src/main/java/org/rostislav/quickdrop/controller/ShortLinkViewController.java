@@ -1,6 +1,7 @@
 package org.rostislav.quickdrop.controller;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.rostislav.quickdrop.entity.RedirectLink;
 import org.rostislav.quickdrop.entity.ShortLink;
 import org.rostislav.quickdrop.entity.UploadShareLink;
@@ -18,7 +19,9 @@ import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 
+import java.net.URI;
 import java.util.Optional;
 
 import static org.rostislav.quickdrop.util.FileUtils.getRequesterInfo;
@@ -124,7 +127,7 @@ public class ShortLinkViewController {
             if (resolved.isEmpty()) {
                 return INVALID_SHARE_LINK_VIEW;
             }
-            return "redirect:" + ((RedirectLink) resolved.get()).targetUrl;
+            return redirectTo((RedirectLink) resolved.get());
         }
 
         if (!linkGuard.checkForRedirect(redirectLink.targetUrl).allowed()) {
@@ -143,9 +146,13 @@ public class ShortLinkViewController {
 
     /**
      * Confirms a redirect-link interstitial: re-validates, records the visit, and redirects.
+     * Only reachable by POST, so the CSRF token proves the request came from a page this
+     * application served to the visitor rather than from a link elsewhere.
      */
-    @GetMapping("/" + ShortCodeService.DEFAULT_PATH_PREFIX + "/{code}/go")
-    public String confirm(@PathVariable String code, HttpServletRequest request) {
+    @PostMapping("/" + ShortCodeService.DEFAULT_PATH_PREFIX + "/{code}/go")
+    public String confirm(@PathVariable String code, HttpServletRequest request, HttpServletResponse response) {
+        // Keeps this instance's address from reaching the destination as the referrer.
+        response.setHeader("Referrer-Policy", "no-referrer");
         RequesterInfo info = getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
         Optional<ShortLink> resolved = shortLinkService.resolveAndRecordVisit(code, info.ipAddress(), info.userAgent());
         if (resolved.isEmpty()) {
@@ -155,7 +162,17 @@ public class ShortLinkViewController {
         if (link instanceof UploadShareLink) {
             return "redirect:/share/" + code;
         }
-        return "redirect:" + ((RedirectLink) link).targetUrl;
+        return redirectTo((RedirectLink) link);
+    }
+
+    /** A plain visit to the confirm URL goes through the resolver, which applies the interstitial mode. */
+    @GetMapping("/" + ShortCodeService.DEFAULT_PATH_PREFIX + "/{code}/go")
+    public String confirmWithoutToken() {
+        return "redirect:/" + ShortCodeService.DEFAULT_PATH_PREFIX + "/{code}";
+    }
+
+    private static String redirectTo(RedirectLink link) {
+        return "redirect:" + URI.create(link.targetUrl).toASCIIString();
     }
 
     /**

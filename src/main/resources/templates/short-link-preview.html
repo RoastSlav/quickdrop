@@ -33,14 +33,14 @@
                  th:text="${displayUrl}">example.com/some/page
             </div>
 
-            <a class="btn btn-gradient btn-lg w-full justify-center"
-               rel="noopener noreferrer"
-               th:href="@{/{prefix}/{code}/go(prefix=${prefix},code=${code})}">
-                <span th:text="#{page.shortLinkPreview.continueButton}">Continue</span>
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                    <path d="M17.25 8.25 21 12m0 0-3.75 3.75M21 12H3" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-            </a>
+            <form method="post" th:action="@{/{prefix}/{code}/go(prefix=${prefix},code=${code})}">
+                <button class="btn btn-gradient btn-lg w-full justify-center" type="submit">
+                    <span th:text="#{page.shortLinkPreview.continueButton}">Continue</span>
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path d="M17.25 8.25 21 12m0 0-3.75 3.75M21 12H3" stroke-linecap="round" stroke-linejoin="round"/>
+                    </svg>
+                </button>
+            </form>
 
             <p class="text-xs text-center mt-4" style="color:var(--c-text-faint)"
                th:text="#{page.shortLinkPreview.notice}">

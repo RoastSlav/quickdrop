@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -90,11 +91,13 @@ public class AzureBlobStorageService implements StorageService {
     @Override
     public boolean exists(String key) {
         try {
-            return getClient().getBlobClient(blobName(key)).exists();
+            if (getClient().getBlobClient(blobName(key)).exists()) return true;
+            // The blob check also answers false when the container itself is missing.
+            if (getClient().exists()) return false;
         } catch (Exception e) {
-            logger.warn("Azure exists check failed for {}: {}", key, e.getMessage());
-            return false;
+            throw new UncheckedIOException(new IOException("Azure exists check failed for " + key, e));
         }
+        throw new UncheckedIOException(new IOException("Azure container not found while checking " + key));
     }
 
     @Override

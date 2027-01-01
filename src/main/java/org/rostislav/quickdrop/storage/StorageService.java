@@ -42,6 +42,10 @@ public interface StorageService {
      */
     void replace(String key, byte[] content) throws IOException;
 
+    /**
+     * @return {@code false} only when the backend confirms there is no object under {@code key}
+     * @throws java.io.UncheckedIOException if that cannot be determined
+     */
     boolean exists(String key);
 
     /**

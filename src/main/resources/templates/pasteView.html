@@ -6,6 +6,7 @@
         <meta name="_csrf" th:content="${_csrf != null ? _csrf.token : ''}"/>
         <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
         <script src="/js/dompurify.min.js"></script>
+        <script src="/js/markdown.js"></script>
     </th:block>
 </head>
 <body>
@@ -90,7 +91,7 @@
                          id="rawPasteContent" th:text="${pasteContent}"></pre>
 
                     <div class="markdown-content hidden max-h-[72vh] overflow-auto rounded-xl p-5"
-                         id="markdownPasteContent"
+                         hx-disable id="markdownPasteContent"
                          style="border:1px solid var(--c-border);background:var(--c-surface-subtle)"></div>
                 </div>
             </section>
@@ -187,11 +188,8 @@
     const markdownButton = document.getElementById('showMarkdownBtn');
     const copyTextButton = document.getElementById('copyTextButton');
     const rawText = rawEl.textContent || '';
-    const markedApi = window.marked;
-    const markdownRuntimeAvailable = !!markedApi && typeof markedApi.setOptions === 'function' && typeof markedApi.parse === 'function';
+    const markdownRuntimeAvailable = window.QDMarkdown?.isAvailable() === true;
     const isMarkdownPaste = (document.getElementById('isMarkdownPaste')?.textContent || '').trim().toLowerCase() === 'true';
-
-    if (markdownRuntimeAvailable) markedApi.setOptions({gfm: true, breaks: true});
 
     function showRaw() {
         rawEl.classList.remove('hidden');
@@ -202,17 +200,12 @@
 
     function showMarkdown() {
         if (!isMarkdownPaste || !markdownRuntimeAvailable) return;
-        try {
-            const rawHtml = markedApi.parse(rawText);
-            if (typeof DOMPurify !== 'undefined') {
-                markdownEl.innerHTML = DOMPurify.sanitize(rawHtml);
-            } else {
-                markdownEl.textContent = rawText; // Plain text fallback — safe but unformatted
-            }
-        } catch (_) {
+        const html = window.QDMarkdown.render(rawText);
+        if (html === null) {
             showRaw();
             return;
         }
+        markdownEl.innerHTML = html;
         markdownEl.classList.remove('hidden');
         rawEl.classList.add('hidden');
         markdownButton.classList.add('is-active');

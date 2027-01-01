@@ -134,6 +134,10 @@ without a restart.
 - Download a backup off the server.
 - Every candidate is validated with `PRAGMA quick_check` before it is allowed to replace the live database.
 - Restoring from the UI stages the file and restarts the app; the restore is applied at boot.
+- Only QuickDrop databases can be uploaded or restored, from this or an older version. The database
+  a restore replaces is kept as `db/quickdrop.db.pre-restore` until the next restore. To go back to
+  it, stop the app, delete `quickdrop.db-wal` and `quickdrop.db-shm`, and rename the kept file to
+  `quickdrop.db` (and `quickdrop.db.pre-restore-wal`, if present, to `quickdrop.db-wal`).
 - Backups, uploads, restores and failures are all logged to the activity log.
 
 ### Activity log

@@ -21,15 +21,12 @@ import static org.rostislav.quickdrop.util.FileUtils.formatFileSize;
 /**
  * Merges chunked file uploads into a single file asynchronously.
  *
- * <p>Each unique file upload (keyed by upload id) gets its own {@link MergeTask} running
- * on the shared thread pool. Chunks are enqueued as they arrive via
- * {@link #submitChunk(UploadRequest, MultipartFile, int)} and processed in order
- * by the task's {@link BlockingQueue}. Callers can either wait for the last chunk
- * to finish merging, or return immediately and poll {@link #getUploadStatus(String)}
- * for completion.
+ * <p>Each upload (keyed by upload id) gets its own {@link MergeTask}, which collects the
+ * chunks staged by {@link #submitChunk(UploadRequest, MultipartFile, int)} and is handed to
+ * the shared thread pool once all of them have arrived. Callers can either wait for the
+ * merge to finish, or return immediately and poll {@link #getUploadStatus(String)}.
  *
- * <p>The thread pool uses {@link ThreadPoolExecutor.CallerRunsPolicy}.
- * A background TTL sweeper runs every {@value #TASK_TTL_MINUTES} minutes to evict
+ * <p>A background TTL sweeper runs every {@value #TASK_TTL_MINUTES} minutes to evict
  * entries for uploads that were abandoned before the last chunk arrived.
  */
 @Service
@@ -55,12 +52,10 @@ public class AsyncFileMergeService {
     private final ConcurrentMap<String, MergeTask> mergeTasks = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Instant> abortedUploads = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, UploadCompletion> completedUploads = new ConcurrentHashMap<>();
-    // Not a virtual-thread-per-task executor: the bounded pool + CallerRunsPolicy is
-    // deliberate admission control (once full, the submitting Tomcat thread does the merge
-    // itself, throttling the client). Virtual threads have no equivalent bound, so swapping
-    // this would silently remove that backpressure.
-    private final ExecutorService executorService = new ThreadPoolExecutor(
-            2, MAX_CONCURRENT_MERGES,
+    // Only uploads with every chunk staged are submitted, so no worker ever waits on a client.
+    // CallerRunsPolicy throttles submitters once the pool and queue are full.
+    private final ThreadPoolExecutor executorService = new ThreadPoolExecutor(
+            MAX_CONCURRENT_MERGES, MAX_CONCURRENT_MERGES,
             60L, TimeUnit.SECONDS,
             new LinkedBlockingQueue<>(MAX_CONCURRENT_MERGES),
             new ThreadPoolExecutor.CallerRunsPolicy()
@@ -92,6 +87,7 @@ public class AsyncFileMergeService {
         this.fileLifecycleService = fileLifecycleService;
         this.uploadRepository = uploadRepository;
         this.storageService = storageService;
+        executorService.allowCoreThreadTimeOut(true);
         ttlSweeper.scheduleAtFixedRate(this::evictStaleTasks, TASK_TTL_MINUTES, TASK_TTL_MINUTES, TimeUnit.MINUTES);
     }
 
@@ -228,6 +224,14 @@ public class AsyncFileMergeService {
         if (isRecentlyAborted(taskKey)) {
             throw new UploadAbortedException("Upload was aborted");
         }
+        boolean isLastChunk = (chunkNumber == request.totalChunks - 1);
+        UploadCompletion previous = completedUploads.get(taskKey);
+        if (previous != null && "failed".equals(previous.status())) {
+            if (isLastChunk && waitForCompletion) {
+                throw new IOException(previous.error());
+            }
+            return null;
+        }
 
         // Attempt-unique filename: a resubmission of the same chunk number (network retry)
         // must never share an on-disk path with an earlier submission of that same chunk
@@ -251,14 +255,8 @@ public class AsyncFileMergeService {
             throw new UploadAbortedException("Upload was aborted");
         }
 
-        MergeTask mergeTask = mergeTasks.computeIfAbsent(taskKey, key -> {
-            MergeTask task = new MergeTask(request);
-            // Store the Future so eviction can cancel the thread
-            task.future = executorService.submit(task);
-            return task;
-        });
+        MergeTask mergeTask = mergeTasks.computeIfAbsent(taskKey, key -> new MergeTask(request));
         mergeTask.applyArchiveMetadata(request);
-        boolean isLastChunk = (chunkNumber == request.totalChunks - 1);
         if (!mergeTask.enqueueChunk(new ChunkInfo(chunkNumber, savedChunk, isLastChunk))) {
             throw new UploadAbortedException("Upload was aborted");
         }
@@ -341,7 +339,8 @@ public class AsyncFileMergeService {
         while (it.hasNext()) {
             Map.Entry<String, MergeTask> entry = it.next();
             MergeTask task = entry.getValue();
-            if (task.lastActivityAt.isBefore(threshold)) {
+            // A merging upload no longer depends on the client, so it cannot be inactive.
+            if (!task.merging && task.lastActivityAt.isBefore(threshold)) {
                 it.remove();
                 abortedUploads.put(entry.getKey(), Instant.now());
                 task.abort("inactivity timeout");
@@ -484,22 +483,21 @@ public class AsyncFileMergeService {
     }
 
     /**
-     * Worker that reads {@link ChunkInfo} items from a blocking queue and streams
-     * them sequentially into the final output file, encrypting if configured.
-     * Completes {@link #mergeCompletionFuture} with the saved {@link Upload}.
+     * Collects the staged chunks of one upload, then writes them in order to the storage
+     * backend, encrypting if configured, and completes {@link #mergeCompletionFuture} with
+     * the saved {@link Upload}.
      */
     private class MergeTask implements Runnable {
-        // Inter-thread signalling: producer parks new chunks here.
-        private final BlockingQueue<ChunkInfo> queue = new LinkedBlockingQueue<>();
         private final CompletableFuture<Upload> mergeCompletionFuture = new CompletableFuture<>();
         private final UploadRequest request;
-        // Held so eviction can cancel this thread.
+        // Held so abort can cancel a queued or running merge.
         volatile Future<?> future;
-        // Ordered assembly — TreeMap keyed by chunkNumber.
-        private final TreeMap<Integer, ChunkInfo> pendingChunks = new TreeMap<>();
-        // Dedup tracker — prevents duplicate queue entries on retry.
-        private final Set<Integer> receivedChunks = new HashSet<>();
-        private int nextExpectedChunk = 0;
+        // Keyed by chunk number; also guards stagedBytes and the switch to merging.
+        private final TreeMap<Integer, ChunkInfo> chunks = new TreeMap<>();
+        // Read once so a settings change mid-upload cannot move the goalposts.
+        private final long maxFileSize = applicationSettingsService.getMaxFileSize();
+        private long stagedBytes = 0;
+        private volatile boolean merging;
         private volatile int processedChunks = 0;
         private String uuid;
         private volatile boolean aborted;
@@ -514,31 +512,47 @@ public class AsyncFileMergeService {
 
         public boolean enqueueChunk(ChunkInfo chunkInfo) {
             lastActivityAt = Instant.now();
-            if (aborted) {
-                deleteChunkFile(chunkInfo.chunkFile);
-                return false;
-            }
-            // Set.add()'s return value is an atomic check-and-mark. The file delete (disk I/O)
-            // runs after releasing the lock, not inside it -- holding a monitor across
-            // blocking I/O is a virtual-thread pinning hazard.
-            boolean isDuplicate;
-            synchronized (receivedChunks) {
-                isDuplicate = !receivedChunks.add(chunkInfo.chunkNumber);
-            }
-            if (isDuplicate) {
-                logger.warn("Duplicate chunk {} for file {} — dropping and deleting temp file",
-                        chunkInfo.chunkNumber, request.fileName);
-                if (!chunkInfo.chunkFile.delete()) {
-                    logger.warn("Failed to delete duplicate chunk file: {}", chunkInfo.chunkFile.getAbsolutePath());
+            boolean tooLarge;
+            synchronized (chunks) {
+                if (aborted) {
+                    deleteChunkFile(chunkInfo.chunkFile);
+                    return false;
                 }
-                return true;
+                if (chunkInfo.chunkNumber >= request.totalChunks
+                        || chunks.putIfAbsent(chunkInfo.chunkNumber, chunkInfo) != null) {
+                    logger.warn("Duplicate or out-of-range chunk {} for file {}, dropping it",
+                            chunkInfo.chunkNumber, request.fileName);
+                    deleteChunkFile(chunkInfo.chunkFile);
+                    return true;
+                }
+                // The declared fileSize is the client's word; this is what actually arrived,
+                // so it is the only size check a caller cannot talk past.
+                stagedBytes += chunkInfo.chunkFile.length();
+                tooLarge = stagedBytes > maxFileSize;
+                if (!tooLarge) {
+                    if (chunks.size() < request.totalChunks) {
+                        return true;
+                    }
+                    merging = true;
+                }
             }
-            if (aborted) {
-                deleteChunkFile(chunkInfo.chunkFile);
-                return false;
+            if (tooLarge) {
+                rejectAsTooLarge();
+            } else {
+                // Outside the lock: with CallerRunsPolicy this may run the merge right here.
+                future = executorService.submit(this);
             }
-            queue.add(chunkInfo);
             return true;
+        }
+
+        private void rejectAsTooLarge() {
+            IOException error = new IOException("Upload exceeds the maximum file size of "
+                    + formatFileSize(maxFileSize) + ".");
+            logger.warn("Rejecting upload {}: {}", request.fileName, error.getMessage());
+            completedUploads.put(getTaskKey(request), UploadCompletion.failed(error.getMessage()));
+            mergeCompletionFuture.completeExceptionally(error);
+            mergeTasks.remove(getTaskKey(request), this);
+            cleanUpChunks(request);
         }
 
         public void applyArchiveMetadata(UploadRequest latestRequest) {
@@ -572,9 +586,6 @@ public class AsyncFileMergeService {
         @Override
         public void run() {
             boolean shouldEncrypt = fileQueryService.shouldEncrypt(request);
-            // Read once so a settings change mid-upload cannot move the goalposts.
-            long maxFileSize = applicationSettingsService.getMaxFileSize();
-            long mergedBytes = 0;
             try {
                 OutputStream baseOut = storageService.getOutputStream(uuid);
                 OutputStream finalOut = shouldEncrypt
@@ -582,29 +593,18 @@ public class AsyncFileMergeService {
                         : new BufferedOutputStream(baseOut);
 
                 try (finalOut) {
-                    while (processedChunks < request.totalChunks) {
-                        ChunkInfo info = queue.take();
-                        pendingChunks.put(info.chunkNumber, info);
-
-                        // Drain all consecutive chunks starting at nextExpectedChunk.
-                        while (pendingChunks.containsKey(nextExpectedChunk)) {
-                            ChunkInfo toWrite = pendingChunks.remove(nextExpectedChunk);
-                            try (InputStream in = new BufferedInputStream(new FileInputStream(toWrite.chunkFile))) {
-                                mergedBytes += in.transferTo(finalOut);
-                            }
-                            // The declared fileSize is the client's word; this is what actually
-                            // arrived, so it is the only size check a caller cannot talk past.
-                            if (mergedBytes > maxFileSize) {
-                                throw new IOException("Upload exceeds the maximum file size of "
-                                        + formatFileSize(maxFileSize) + ".");
-                            }
-                            if (!toWrite.chunkFile.delete()) {
-                                logger.warn("Failed to delete chunk file: {}", toWrite.chunkFile.getAbsolutePath());
-                            }
-                            processedChunks++;
-                            logger.info("Merged chunk {} for file {}", toWrite.chunkNumber, request.fileName);
-                            nextExpectedChunk++;
+                    for (ChunkInfo chunk : chunks.values()) {
+                        if (aborted) {
+                            throw new IOException("Upload was aborted while merging");
                         }
+                        try (InputStream in = new BufferedInputStream(new FileInputStream(chunk.chunkFile))) {
+                            in.transferTo(finalOut);
+                        }
+                        if (!chunk.chunkFile.delete()) {
+                            logger.warn("Failed to delete chunk file: {}", chunk.chunkFile.getAbsolutePath());
+                        }
+                        processedChunks++;
+                        logger.info("Merged chunk {} for file {}", chunk.chunkNumber, request.fileName);
                     }
                 }
                 logger.info("All {} chunks merged for file {}", request.totalChunks, request.fileName);
@@ -622,9 +622,6 @@ public class AsyncFileMergeService {
                 completedUploads.put(getTaskKey(request), UploadCompletion.complete(upload));
                 mergeCompletionFuture.complete(upload);
             } catch (Exception e) {
-                if (e instanceof InterruptedException) {
-                    Thread.currentThread().interrupt();
-                }
                 if (aborted) {
                     logger.info("Upload {} ({}) was aborted before completion", getTaskKey(request), request.fileName);
                     completedUploads.put(getTaskKey(request), UploadCompletion.aborted());

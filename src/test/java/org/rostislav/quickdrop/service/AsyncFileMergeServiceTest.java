@@ -2,12 +2,15 @@ package org.rostislav.quickdrop.service;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.rostislav.quickdrop.entity.ApplicationSettingsEntity;
 import org.rostislav.quickdrop.entity.Upload;
 import org.rostislav.quickdrop.model.UploadRequest;
+import org.rostislav.quickdrop.repository.ApplicationSettingsRepository;
 import org.rostislav.quickdrop.storage.StorageService;
 import org.rostislav.quickdrop.support.FixtureFiles;
 import org.rostislav.quickdrop.support.QuickdropIntegrationTest;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.CacheManager;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -17,9 +20,12 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -36,6 +42,10 @@ class AsyncFileMergeServiceTest extends QuickdropIntegrationTest {
     private AsyncFileMergeService asyncFileMergeService;
     @Autowired
     private StorageService storageService;
+    @Autowired
+    private ApplicationSettingsRepository settingsRepository;
+    @Autowired
+    private CacheManager cacheManager;
 
     private static UploadRequest baseRequest(String uploadId, String fileName, int totalChunks, long fileSize) {
         UploadRequest request = new UploadRequest(null, false, null, false,
@@ -53,6 +63,93 @@ class AsyncFileMergeServiceTest extends QuickdropIntegrationTest {
         try (InputStream in = storageService.getInputStream(uuid)) {
             return in.readAllBytes();
         }
+    }
+
+    private String startUnfinishedUpload() throws IOException {
+        String uploadId = UUID.randomUUID().toString();
+        asyncFileMergeService.submitChunk(baseRequest(uploadId, "unfinished.bin", 2, 6),
+                chunk("AAA".getBytes(StandardCharsets.UTF_8)), 0, false);
+        return uploadId;
+    }
+
+    private String awaitStatus(String uploadId) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 10_000;
+        String status = asyncFileMergeService.getUploadStatus(uploadId).status();
+        while ("processing".equals(status) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50);
+            status = asyncFileMergeService.getUploadStatus(uploadId).status();
+        }
+        return status;
+    }
+
+    @Test
+    @Timeout(30)
+    void unfinishedUploadsDoNotBlockOtherUploads() throws Exception {
+        List<String> unfinished = List.of(startUnfinishedUpload(), startUnfinishedUpload());
+        String uploadId = UUID.randomUUID().toString();
+        try {
+            asyncFileMergeService.submitChunk(baseRequest(uploadId, "complete.txt", 1, 3),
+                    chunk("BBB".getBytes(StandardCharsets.UTF_8)), 0, false);
+
+            assertEquals("complete", awaitStatus(uploadId));
+        } finally {
+            unfinished.forEach(asyncFileMergeService::abortUpload);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void manyUnfinishedUploadsDoNotHangTheSubmittingThread() throws Exception {
+        List<String> unfinished = new CopyOnWriteArrayList<>();
+        CompletableFuture<Void> submissions = new CompletableFuture<>();
+        Thread submitter = new Thread(() -> {
+            try {
+                for (int i = 0; i < 50; i++) {
+                    unfinished.add(startUnfinishedUpload());
+                }
+                submissions.complete(null);
+            } catch (Throwable t) {
+                submissions.completeExceptionally(t);
+            }
+        });
+        submitter.setDaemon(true);
+        submitter.start();
+        try {
+            submissions.get(15, TimeUnit.SECONDS);
+        } finally {
+            unfinished.forEach(asyncFileMergeService::abortUpload);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void chunksBeyondTheMaximumFileSizeAreNotKeptOnDisk() throws Exception {
+        ApplicationSettingsEntity settings = settingsRepository.findById(1L).orElseThrow();
+        long previousMaximum = settings.getMaxFileSize();
+        setMaxFileSize(10);
+        try {
+            String uploadId = UUID.randomUUID().toString();
+            UploadRequest request = baseRequest(uploadId, "oversize.bin", 5, 5);
+            for (int i = 0; i < 4; i++) {
+                asyncFileMergeService.submitChunk(request, chunk(new byte[8]), i, false);
+            }
+
+            AsyncFileMergeService.UploadProgress progress = asyncFileMergeService.getUploadStatus(uploadId);
+            assertEquals("failed", progress.status());
+            assertTrue(progress.error().contains("maximum file size"), progress.error());
+            File[] staged = storageDir.resolve(".upload-chunks").toFile()
+                    .listFiles((dir, name) -> name.startsWith(uploadId));
+            assertEquals(0, staged == null ? 0 : staged.length);
+        } finally {
+            setMaxFileSize(previousMaximum);
+        }
+    }
+
+    private void setMaxFileSize(long bytes) {
+        ApplicationSettingsEntity settings = settingsRepository.findById(1L).orElseThrow();
+        settings.setMaxFileSize(bytes);
+        settingsRepository.save(settings);
+        cacheManager.getCache("applicationSettings").clear();
     }
 
     /**
@@ -165,7 +262,7 @@ class AsyncFileMergeServiceTest extends QuickdropIntegrationTest {
         String uploadId = UUID.randomUUID().toString();
         UploadRequest request = baseRequest(uploadId, "aborted.bin", 3, 30);
 
-        // Chunk index 1 (not first-expected) stays parked, un-drained, rather than immediately written and deleted.
+        // The upload is incomplete, so the chunk stays staged.
         asyncFileMergeService.submitChunk(request, chunk(FixtureFiles.deterministicBytes(10, 1L)), 1, false);
 
         boolean aborted = asyncFileMergeService.abortUpload(uploadId);
@@ -271,7 +368,7 @@ class AsyncFileMergeServiceTest extends QuickdropIntegrationTest {
     @Timeout(30)
     void evictStaleTasks_removesTaskInactiveBeyondTtl() throws Exception {
         // Chunk file cleanup is already covered by abortUploadCleansUpTempChunkFilesFromDisk; asserting it again here
-        // would race the background MergeTask thread under Windows file-locking. This focuses on the TTL sweep itself.
+        // would add nothing here. This focuses on the TTL sweep itself.
         String uploadId = UUID.randomUUID().toString();
         UploadRequest request = baseRequest(uploadId, "stale.bin", 3, 30);
         asyncFileMergeService.submitChunk(request, chunk(FixtureFiles.deterministicBytes(10, 7L)), 1, false);
@@ -288,6 +385,23 @@ class AsyncFileMergeServiceTest extends QuickdropIntegrationTest {
     }
 
     @Test
+    @Timeout(30)
+    void evictStaleTasks_leavesMergingTaskAlone() throws Exception {
+        String uploadId = startUnfinishedUpload();
+        try {
+            Object task = mergeTasksField().get(uploadId);
+            ReflectionTestUtils.setField(task, "merging", true);
+            ReflectionTestUtils.setField(task, "lastActivityAt", Instant.now().minusSeconds(61 * 60));
+
+            ReflectionTestUtils.invokeMethod(asyncFileMergeService, "evictStaleTasks");
+
+            assertTrue(mergeTasksField().containsKey(uploadId), "a merge in progress must not be evicted");
+        } finally {
+            asyncFileMergeService.abortUpload(uploadId);
+        }
+    }
+
+    @Test
     void evictStaleTasks_leavesRecentlyActiveTaskAlone() throws Exception {
         String uploadId = UUID.randomUUID().toString();
         UploadRequest request = baseRequest(uploadId, "fresh.bin", 3, 30);
@@ -298,7 +412,7 @@ class AsyncFileMergeServiceTest extends QuickdropIntegrationTest {
 
             assertTrue(mergeTasksField().containsKey(uploadId), "a recently active task must not be evicted");
         } finally {
-            // Chunk 0 was deliberately never sent; without this cleanup the background MergeTask leaks for the life of the JVM.
+            // Chunk 0 was deliberately never sent; without this cleanup the task stays registered.
             asyncFileMergeService.abortUpload(uploadId);
         }
     }
@@ -331,7 +445,7 @@ class AsyncFileMergeServiceTest extends QuickdropIntegrationTest {
             assertEquals("Merge task interrupted", caught.get().getMessage());
             assertInstanceOf(InterruptedException.class, caught.get().getCause());
         } finally {
-            // Interrupting the waiter only unblocks its own get() call; the background MergeTask is still alive waiting for chunk 0, which was never sent, and would otherwise leak for the life of the JVM.
+            // Interrupting the waiter only unblocks its own get() call; the task is still registered, waiting for chunk 0.
             asyncFileMergeService.abortUpload(uploadId);
         }
     }

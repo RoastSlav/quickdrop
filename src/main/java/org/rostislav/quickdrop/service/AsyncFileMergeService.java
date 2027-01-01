@@ -1,5 +1,6 @@
 package org.rostislav.quickdrop.service;
 
+import jakarta.annotation.PostConstruct;
 import org.rostislav.quickdrop.entity.Upload;
 import org.rostislav.quickdrop.model.ChunkInfo;
 import org.rostislav.quickdrop.model.UploadRequest;
@@ -35,7 +36,7 @@ public class AsyncFileMergeService {
     private static final int MAX_CONCURRENT_MERGES = 20;
     private static final long TASK_TTL_MINUTES = 60;
     // Caps totalChunks to prevent DoS via Integer.MAX_VALUE
-    private static final int MAX_TOTAL_CHUNKS = 10_000;
+    public static final int MAX_TOTAL_CHUNKS = 10_000;
     private static final String CHUNK_DIR_NAME = ".upload-chunks";
 
     /**
@@ -185,6 +186,28 @@ public class AsyncFileMergeService {
         }
     }
 
+    // Uploads are tracked in memory, so chunks staged by an earlier run can never be merged.
+    // Runs before the server accepts requests.
+    @PostConstruct
+    void deleteLeftoverChunks() {
+        int deleted = 0;
+        for (String root : new String[]{applicationSettingsService.getFileStoragePath(),
+                System.getProperty("java.io.tmpdir")}) {
+            File[] leftovers = new File(root, CHUNK_DIR_NAME).listFiles((dir, name) -> name.contains("_chunk_"));
+            if (leftovers == null) {
+                continue;
+            }
+            for (File leftover : leftovers) {
+                if (deleteChunkFile(leftover) == DeleteResult.DELETED) {
+                    deleted++;
+                }
+            }
+        }
+        if (deleted > 0) {
+            logger.info("Deleted {} chunk(s) left over from an earlier run", deleted);
+        }
+    }
+
     /**
      * Saves a chunk to the temp directory and enqueues it for merging.
      *
@@ -249,15 +272,19 @@ public class AsyncFileMergeService {
         requireInsideStagingDir(stagingDir, savedChunk);
         multipartChunk.transferTo(savedChunk);
         logger.info("Chunk {} for file {} saved to {}", chunkNumber, request.fileName, savedChunk.getAbsolutePath());
+        File stagedManifest = stageManifest(request, stagingDir, taskKey);
 
         if (isRecentlyAborted(taskKey)) {
             deleteChunkFile(savedChunk);
+            if (stagedManifest != null) {
+                deleteChunkFile(stagedManifest);
+            }
             throw new UploadAbortedException("Upload was aborted");
         }
 
         MergeTask mergeTask = mergeTasks.computeIfAbsent(taskKey, key -> new MergeTask(request));
         mergeTask.applyArchiveMetadata(request);
-        if (!mergeTask.enqueueChunk(new ChunkInfo(chunkNumber, savedChunk, isLastChunk))) {
+        if (!mergeTask.enqueueChunk(new ChunkInfo(chunkNumber, savedChunk, isLastChunk), stagedManifest)) {
             throw new UploadAbortedException("Upload was aborted");
         }
 
@@ -274,6 +301,24 @@ public class AsyncFileMergeService {
             }
         }
         return null;
+    }
+
+    /**
+     * Moves the request's archive manifest to a staging file, so that a pending upload does
+     * not hold it in memory. The name keeps the chunk prefix that cleanup matches on.
+     *
+     * @return the staged file, or {@code null} if the request carries no manifest
+     */
+    private File stageManifest(UploadRequest request, File stagingDir, String taskKey) throws IOException {
+        String manifest = request.archiveManifest;
+        request.archiveManifest = null;
+        if (manifest == null || manifest.isBlank()) {
+            return null;
+        }
+        File staged = new File(stagingDir, taskKey + "_chunk_manifest_" + UUID.randomUUID());
+        requireInsideStagingDir(stagingDir, staged);
+        Files.writeString(staged.toPath(), manifest);
+        return staged;
     }
 
     public UploadProgress getUploadStatus(String uploadId) {
@@ -497,6 +542,8 @@ public class AsyncFileMergeService {
         // Read once so a settings change mid-upload cannot move the goalposts.
         private final long maxFileSize = applicationSettingsService.getMaxFileSize();
         private long stagedBytes = 0;
+        // Guarded by chunks; not replaced once merging.
+        private File manifestFile;
         private volatile boolean merging;
         private volatile int processedChunks = 0;
         private String uuid;
@@ -510,13 +557,19 @@ public class AsyncFileMergeService {
             } while (uploadRepository.findByUUID(uuid).isPresent());
         }
 
-        public boolean enqueueChunk(ChunkInfo chunkInfo) {
+        public boolean enqueueChunk(ChunkInfo chunkInfo, File stagedManifest) {
             lastActivityAt = Instant.now();
             boolean tooLarge;
             synchronized (chunks) {
                 if (aborted) {
                     deleteChunkFile(chunkInfo.chunkFile);
+                    if (stagedManifest != null) {
+                        deleteChunkFile(stagedManifest);
+                    }
                     return false;
+                }
+                if (stagedManifest != null) {
+                    keepManifest(stagedManifest);
                 }
                 if (chunkInfo.chunkNumber >= request.totalChunks
                         || chunks.putIfAbsent(chunkInfo.chunkNumber, chunkInfo) != null) {
@@ -545,6 +598,17 @@ public class AsyncFileMergeService {
             return true;
         }
 
+        private void keepManifest(File stagedManifest) {
+            if (merging) {
+                deleteChunkFile(stagedManifest);
+                return;
+            }
+            if (manifestFile != null) {
+                deleteChunkFile(manifestFile);
+            }
+            manifestFile = stagedManifest;
+        }
+
         private void rejectAsTooLarge() {
             IOException error = new IOException("Upload exceeds the maximum file size of "
                     + formatFileSize(maxFileSize) + ".");
@@ -563,9 +627,6 @@ public class AsyncFileMergeService {
                 request.archiveUpload = true;
                 if (latestRequest.archiveName != null && !latestRequest.archiveName.isBlank()) {
                     request.archiveName = latestRequest.archiveName;
-                }
-                if (latestRequest.archiveManifest != null && !latestRequest.archiveManifest.isBlank()) {
-                    request.archiveManifest = latestRequest.archiveManifest;
                 }
             }
         }
@@ -613,6 +674,12 @@ public class AsyncFileMergeService {
                     throw new IOException("Upload was aborted before saving");
                 }
 
+                request.fileSize = stagedBytes;
+                if (manifestFile != null) {
+                    request.archiveManifest = Files.readString(manifestFile.toPath());
+                    deleteChunkFile(manifestFile);
+                }
+
                 Upload upload = fileLifecycleService.saveFile(request, uuid);
                 if (upload == null) {
                     throw new IOException("Saving file " + request.fileName + " failed");
@@ -643,7 +710,12 @@ public class AsyncFileMergeService {
             if (uuid == null) {
                 return;
             }
-            boolean existed = storageService.exists(uuid);
+            boolean existed = true;
+            try {
+                existed = storageService.exists(uuid);
+            } catch (UncheckedIOException e) {
+                logger.warn("Cannot check for a partial storage object of upload {}", request.fileName, e);
+            }
             if (storageService.delete(uuid)) {
                 if (!existed) {
                     logger.info("No committed partial storage object found for upload {}", request.fileName);

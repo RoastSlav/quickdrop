@@ -482,11 +482,19 @@ async function initPreview() {
     if (previewFetching || previewFetched) return;
     previewFetching = true;
 
-    try {
-        if (requireManual) {
-            previewUrl = `${previewUrl}?manual=true`;
-        }
+    if (requireManual) {
+        previewUrl = `${previewUrl}?manual=true`;
+    }
 
+    // An SVG held in a blob: URL can run its scripts in this origin; the preview URL is sandboxed.
+    if (isImage && extractExtension(fileName) === "svg") {
+        renderSvgPreview(content, status, previewUrl);
+        previewFetched = true;
+        previewFetching = false;
+        return;
+    }
+
+    try {
         const resp = await fetch(previewUrl, {credentials: "same-origin"});
         if (!resp.ok) throw new Error("Preview unavailable");
         const blob = await resp.blob();
@@ -518,12 +526,29 @@ async function initPreview() {
 
         attachDownloadOverride(fileName);
     } catch (e) {
-        if (status) {
-            status.textContent = getI18nStr('previewUnavailable', 'Preview unavailable.');
-            status.className = "text-sm text-red-600 dark:text-red-400";
-        }
+        showPreviewUnavailable(status);
     }
     previewFetching = false;
+}
+
+function showPreviewUnavailable(status) {
+    if (status) {
+        status.textContent = getI18nStr('previewUnavailable', 'Preview unavailable.');
+        status.className = "text-sm text-red-600 dark:text-red-400";
+    }
+}
+
+function renderSvgPreview(container, status, url) {
+    const img = document.createElement("img");
+    img.alt = getI18nStr('previewImageAlt', 'Preview');
+    img.className = "max-h-[28rem] rounded-lg shadow";
+    img.onload = () => {
+        container.innerHTML = "";
+        container.classList.remove("preview-stack");
+        container.appendChild(img);
+    };
+    img.onerror = () => showPreviewUnavailable(status);
+    img.src = url;
 }
 
 function extractExtension(name) {

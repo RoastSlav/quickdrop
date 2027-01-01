@@ -4,12 +4,15 @@ import org.junit.jupiter.api.Test;
 import org.rostislav.quickdrop.entity.StoredFile;
 import org.rostislav.quickdrop.entity.Upload;
 import org.rostislav.quickdrop.service.AsyncFileMergeService;
+import org.rostislav.quickdrop.service.EncryptionService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.web.servlet.MvcResult;
 
+import java.io.OutputStream;
 import java.time.LocalDate;
 import java.util.Optional;
 
@@ -19,6 +22,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class FileRestControllerTest extends ControllerTestSupport {
+
+    @Autowired
+    private EncryptionService encryptionService;
 
     // GET /api/file/{uuid}/qr.svg
 
@@ -563,6 +569,43 @@ class FileRestControllerTest extends ControllerTestSupport {
                 .andExpect(redirectedUrl("/file/password/" + file.uuid));
     }
 
+    @Test
+    void generateShareLink_forEncryptedFile_isRateLimited() throws Exception {
+        ensureAdminPasswordSet();
+        StoredFile file = createFile("secret.txt", new byte[0], "filepw");
+        try (OutputStream out = encryptionService.getEncryptedOutputStream(storageDir.resolve(file.uuid).toFile(), "filepw")) {
+            out.write("hello".getBytes());
+        }
+        file.encrypted = true;
+        fileRepository.save(file);
+        MockHttpSession session = fileSession(file.uuid, "filepw");
+
+        for (int i = 1; i <= 10; i++) {
+            mockMvc.perform(post("/api/file/share/" + file.uuid).session(session).with(csrf()))
+                    .andExpect(status().isOk());
+        }
+        mockMvc.perform(post("/api/file/share/" + file.uuid).session(session).with(csrf()))
+                .andExpect(status().isTooManyRequests());
+
+        // The encrypted copies are written in the background, into the per-test directory.
+        long deadline = System.currentTimeMillis() + 30_000;
+        while (shareTokenRepository.findAllByFile(file).stream().anyMatch(link -> !link.sidecarReady)) {
+            assertTrue(System.currentTimeMillis() < deadline, "encrypted copies were not written in time");
+            Thread.sleep(50);
+        }
+        assertEquals(10, shareTokenRepository.findAllByFile(file).size());
+    }
+
+    @Test
+    void generateShareLink_forUnencryptedFile_isNotRateLimited() throws Exception {
+        ensureAdminPasswordSet();
+        StoredFile file = createFile("a.txt", "hello".getBytes());
+        for (int i = 1; i <= 15; i++) {
+            mockMvc.perform(post("/api/file/share/" + file.uuid).with(csrf()))
+                    .andExpect(status().isOk());
+        }
+    }
+
     // GET /api/file/download/{token}
 
     @Test
@@ -658,7 +701,7 @@ class FileRestControllerTest extends ControllerTestSupport {
         String uploadId = java.util.UUID.randomUUID().toString();
         MockMultipartFile part = new MockMultipartFile("file", "xff-trusted.txt", "text/plain", "hello".getBytes());
         mockMvc.perform(multipart("/api/file/upload-chunk").file(part).with(csrf())
-                        .header("X-Forwarded-For", "203.0.113.9, 10.0.0.1")
+                        .header("X-Forwarded-For", "6.6.6.6, 203.0.113.9")
                         .with(req -> {
                             req.setRemoteAddr("127.0.0.1");
                             return req;
@@ -676,6 +719,6 @@ class FileRestControllerTest extends ControllerTestSupport {
         var logs = activityLogRepository.findByFileUuidOrderByEventDateDesc(progress.uuid());
         assertEquals(1, logs.size());
         assertEquals("203.0.113.9", logs.getFirst().getIpAddress(),
-                "first X-Forwarded-For hop should be recorded when trustedProxyEnabled is true");
+                "the entry appended by the proxy should be recorded when trustedProxyEnabled is true");
     }
 }

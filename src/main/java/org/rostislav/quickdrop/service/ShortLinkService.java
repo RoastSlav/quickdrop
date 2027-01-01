@@ -16,9 +16,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import static org.rostislav.quickdrop.util.FileUtils.validateShareToken;
@@ -179,12 +182,33 @@ public class ShortLinkService implements SmartInitializingSingleton {
 
     /**
      * Deletes every share link (and any encrypted sidecar) pointing at {@code upload}.
-     * Called when the upload itself is deleted.
+     * Called when the upload itself is deleted. Inside a transaction, the sidecars are
+     * deleted only once it has committed.
      */
     public void purgeLinksForUpload(Upload upload) {
-        var links = shortLinkRepository.findAllByFile(upload);
+        List<UploadShareLink> links = shortLinkRepository.findAllByFile(upload);
         shortLinkRepository.deleteAllByFile(upload);
-        links.forEach(fileDownloadService::deleteShareSidecar);
+
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            deleteSidecars(links);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                deleteSidecars(links);
+            }
+        });
+    }
+
+    private void deleteSidecars(List<UploadShareLink> links) {
+        for (UploadShareLink link : links) {
+            try {
+                fileDownloadService.deleteShareSidecar(link);
+            } catch (RuntimeException e) {
+                logger.warn("Failed to delete the share sidecar of link {}", link.code, e);
+            }
+        }
     }
 
     /**
@@ -296,17 +320,9 @@ public class ShortLinkService implements SmartInitializingSingleton {
      * @param userAgent requester User-Agent for the audit log; may be {@code null}
      */
     public Optional<ShortLink> resolveAndRecordVisit(String code, String ipAddress, String userAgent) {
-        Optional<ShortLink> found = shortLinkRepository.findByCode(code);
-        if (found.isEmpty() || !validateShareToken(found.get())) {
-            return Optional.empty();
-        }
-        ShortLink link = found.get();
-        if (!(link instanceof RedirectLink redirectLink)) {
-            return Optional.of(link);
-        }
-        if (!linkGuard.checkForRedirect(redirectLink.targetUrl).allowed()) {
-            activityLogRepository.save(new ActivityLog(link, EventType.SHORTLINK_BLOCKED, ipAddress, userAgent));
-            return Optional.empty();
+        Optional<ShortLink> found = resolveWithoutRecordingVisit(code, ipAddress, userAgent);
+        if (found.isEmpty() || !(found.get() instanceof RedirectLink redirectLink)) {
+            return found;
         }
         LocalDate today = LocalDate.now();
         int claimed = redirectLink.remainingUses != null
@@ -323,6 +339,23 @@ public class ShortLinkService implements SmartInitializingSingleton {
             activityLogRepository.save(new ActivityLog(redirectLink, EventType.SHORTLINK_VISIT, ipAddress, userAgent));
         }
         return Optional.of(redirectLink);
+    }
+
+    /**
+     * The checks of {@link #resolveAndRecordVisit(String, String, String)} without consuming a
+     * use or counting a visit. A blocked destination is still logged.
+     */
+    public Optional<ShortLink> resolveWithoutRecordingVisit(String code, String ipAddress, String userAgent) {
+        Optional<ShortLink> found = shortLinkRepository.findByCode(code);
+        if (found.isEmpty() || !validateShareToken(found.get())) {
+            return Optional.empty();
+        }
+        if (found.get() instanceof RedirectLink redirectLink
+                && !linkGuard.checkForRedirect(redirectLink.targetUrl).allowed()) {
+            logBlockedVisit(redirectLink, ipAddress, userAgent);
+            return Optional.empty();
+        }
+        return found;
     }
 
     private Upload requireUpload(String uuid) {

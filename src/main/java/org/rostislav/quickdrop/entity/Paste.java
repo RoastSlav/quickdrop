@@ -7,8 +7,8 @@ import jakarta.persistence.Table;
 
 /**
  * A text paste. {@code JOINED} inheritance from {@link Upload} with no extra columns --
- * discriminator {@code "1"} in {@code upload.paste}. Content is stored on disk at
- * {@code {storagePath}/{uuid}} like file uploads; {@link Upload#name} holds the title
+ * discriminator {@code "1"} in {@code upload.paste}. Content is stored in the configured
+ * storage backend under {@code {uuid}} like file uploads; {@link Upload#name} holds the title
  * with a {@code .txt}/{@code .md} extension.
  */
 @Entity
@@ -29,6 +29,9 @@ public class Paste extends Upload {
      */
     @Column(name = "edit_only")
     public boolean editOnly;
+
+    /** Counts edits, so a save made from an outdated editor can be refused. */
+    public long version;
 
     @Override
     public boolean isPaste() {

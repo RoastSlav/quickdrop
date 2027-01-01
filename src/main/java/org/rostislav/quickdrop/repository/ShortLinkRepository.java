@@ -159,9 +159,16 @@ public interface ShortLinkRepository extends JpaRepository<ShortLink, Long> {
      */
     @Query(value = "SELECT u.uuid || '-share-' || sl.code " +
             "FROM short_link sl INNER JOIN upload u ON sl.upload_id = u.id " +
-            "WHERE sl.target_type = 'UPLOAD' AND sl.share_key_hash IS NOT NULL",
+            "WHERE sl.target_type = 'UPLOAD' AND sl.share_key_hash IS NOT NULL AND u.deleted = 0",
             nativeQuery = true)
     List<String> findShareSidecarKeys();
+
+    /** The subset of {@link #findShareSidecarKeys()} whose sidecar is still being written. */
+    @Query(value = "SELECT u.uuid || '-share-' || sl.code " +
+            "FROM short_link sl INNER JOIN upload u ON sl.upload_id = u.id " +
+            "WHERE sl.target_type = 'UPLOAD' AND sl.share_key_hash IS NOT NULL AND sl.sidecar_ready = 0",
+            nativeQuery = true)
+    List<String> findPendingShareSidecarKeys();
 
     /**
      * Same "active" predicate as {@link #findFiltered} minus the user filters. Used to label

@@ -129,4 +129,16 @@ class NetApiProviderTest {
         assertEquals(mtimeBefore, Files.getLastModifiedTime(feedFile).toMillis(),
                 "hydrating must not rewrite the file, which would reset its age");
     }
+
+    @Test
+    void aTrailingDotDoesNotEvadeAListedDomain() throws Exception {
+        load("evil.com\n");
+        assertTrue(provider.isMalicious(URI.create("https://evil.com./x")));
+    }
+
+    @Test
+    void extraLabelsDoNotEvadeAListedDomain() throws Exception {
+        load("evil.com\n");
+        assertTrue(provider.isMalicious(URI.create("https://a.b.c.d.e.f.evil.com/x")));
+    }
 }

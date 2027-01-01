@@ -7,6 +7,7 @@ import org.rostislav.quickdrop.model.EventType;
 import org.rostislav.quickdrop.repository.ActivityLogRepository;
 import org.rostislav.quickdrop.storage.StorageService;
 import org.rostislav.quickdrop.util.ActivityLogCsv;
+import org.rostislav.quickdrop.util.CronExpressions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -17,18 +18,27 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.scheduling.support.CronTrigger;
 import org.springframework.stereotype.Service;
 
+import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Archives and then deletes activity-log rows older than each category's configured retention.
@@ -42,6 +52,9 @@ public class ActivityRetentionService {
     private static final Logger logger = LoggerFactory.getLogger(ActivityRetentionService.class);
 
     static final String ARCHIVE_KEY_PREFIX = "activity-archive/";
+
+    private static final Pattern ARCHIVE_KEY =
+            Pattern.compile(Pattern.quote(ARCHIVE_KEY_PREFIX) + "[a-z]+-[0-9T-]+\\.csv");
 
     private static final int BATCH_SIZE = 1000;
 
@@ -101,6 +114,8 @@ public class ActivityRetentionService {
             logger.warn("No activity retention cron expression provided; scheduling skipped");
             return;
         }
+        cronExpression = CronExpressions.orDefault(cronExpression,
+                ApplicationSettingsService.DEFAULT_ACTIVITY_RETENTION_CRON, logger);
         if (currentlyEnabled && cronExpression.equals(currentCron)
                 && scheduledTask != null && !scheduledTask.isCancelled()) {
             return;
@@ -112,6 +127,52 @@ public class ActivityRetentionService {
         currentCron = cronExpression;
         currentlyEnabled = true;
         logger.info("Scheduled activity log retention sweep with cron: {}", cronExpression);
+    }
+
+    /** Keys of the archives named by purge events still in the activity log. */
+    public Set<String> recordedArchiveKeys() {
+        Set<String> keys = new LinkedHashSet<>();
+        activityLogRepository.findDetailsByEventType(EventType.ACTIVITY_RETENTION_PURGED)
+                .forEach(detail -> addArchiveKeys(detail, keys));
+        return keys;
+    }
+
+    /**
+     * Keys of all archives in {@code storage}. Purge events are themselves archived once they
+     * expire, so the system archives are read for the keys of older ones.
+     */
+    public Set<String> archiveKeys(StorageService storage) {
+        Set<String> keys = recordedArchiveKeys();
+        Deque<String> unread = new ArrayDeque<>(keys);
+        String systemPrefix = ARCHIVE_KEY_PREFIX + EventCategory.SYSTEM.name().toLowerCase(Locale.ROOT) + "-";
+        String purgeColumn = "," + EventType.ACTIVITY_RETENTION_PURGED.name() + ",";
+        while (!unread.isEmpty()) {
+            String key = unread.pop();
+            if (!key.startsWith(systemPrefix)) {
+                continue;
+            }
+            Set<String> named = new LinkedHashSet<>();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(storage.getInputStream(key), StandardCharsets.UTF_8))) {
+                reader.lines()
+                        .filter(line -> line.contains(purgeColumn))
+                        .forEach(line -> addArchiveKeys(line, named));
+            } catch (IOException | RuntimeException e) {
+                logger.warn("Could not read activity archive {}: {}", key, e.getMessage());
+            }
+            named.stream().filter(keys::add).forEach(unread::add);
+        }
+        return keys;
+    }
+
+    private static void addArchiveKeys(String text, Set<String> keys) {
+        if (text == null) {
+            return;
+        }
+        Matcher matcher = ARCHIVE_KEY.matcher(text);
+        while (matcher.find()) {
+            keys.add(matcher.group());
+        }
     }
 
     /** Sweeps every category once; one category failing doesn't stop the rest. */

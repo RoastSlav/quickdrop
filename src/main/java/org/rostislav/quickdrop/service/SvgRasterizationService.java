@@ -22,6 +22,9 @@ import java.io.InputStream;
  * a script or external resource throws {@link SecurityException}, wrapped as
  * {@link IOException}. Canvas dimensions are capped at
  * {@value #MAX_DIMENSION}×{@value #MAX_DIMENSION} px and {@value #MAX_PIXELS} total pixels.
+ *
+ * <p>Only for SVG the application generates itself: element expansion and render time are
+ * not bounded, so uploaded files must not be passed here.
  */
 @Service
 public class SvgRasterizationService {

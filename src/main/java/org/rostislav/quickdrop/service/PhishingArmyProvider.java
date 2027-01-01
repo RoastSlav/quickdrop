@@ -1,6 +1,7 @@
 package org.rostislav.quickdrop.service;
 
 import org.rostislav.quickdrop.util.Fnv1aHash;
+import org.rostislav.quickdrop.util.UrlCanonicalizer;
 import org.rostislav.quickdrop.util.AppPaths;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.restclient.RestTemplateBuilder;
@@ -8,7 +9,6 @@ import org.springframework.stereotype.Service;
 
 import java.net.URI;
 import java.nio.file.Path;
-import java.util.Locale;
 
 /**
  * Domain-blocklist reputation check backed by the
@@ -17,8 +17,8 @@ import java.util.Locale;
  * {@link ApplicationSettingsService#acceptReputationProviderTerms} for how it gets turned on.
  *
  * <p>Matches on registrable domain <em>and subdomains</em>: {@code a.b.evil.com} is checked
- * against {@code a.b.evil.com}, {@code b.evil.com}, and {@code evil.com} in turn (bounded at
- * six probes), stopping before it would ever probe a bare TLD like {@code com}.
+ * against {@code a.b.evil.com}, {@code b.evil.com}, and {@code evil.com} in turn, stopping
+ * before it would ever probe a bare TLD like {@code com}.
  */
 @Service
 public class PhishingArmyProvider extends AbstractHashFeedProvider implements ReputationProvider {
@@ -62,11 +62,11 @@ public class PhishingArmyProvider extends AbstractHashFeedProvider implements Re
 
     @Override
     protected String normalizeLine(String rawLine) {
-        String trimmed = rawLine.strip().toLowerCase(Locale.ROOT);
+        String trimmed = rawLine.strip();
         if (trimmed.isEmpty() || trimmed.startsWith("#")) {
             return null;
         }
-        return trimmed;
+        return UrlCanonicalizer.host(trimmed);
     }
 
     @Override
@@ -78,7 +78,7 @@ public class PhishingArmyProvider extends AbstractHashFeedProvider implements Re
         if (host == null) {
             return false;
         }
-        for (String candidate : suffixCandidates(host.toLowerCase(Locale.ROOT))) {
+        for (String candidate : suffixCandidates(host)) {
             if (tier1Contains(Fnv1aHash.hash64(candidate)) && tier2Confirm(candidate)) {
                 return true;
             }

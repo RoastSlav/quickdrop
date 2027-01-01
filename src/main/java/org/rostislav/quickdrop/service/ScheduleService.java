@@ -137,8 +137,8 @@ public class ScheduleService {
      * Deletes uploads (files and pastes) that have exceeded the configured maximum lifetime.
      *
      * <p>Only uploads with {@code keepIndefinitely = false} and an {@code uploadDate}
-     * strictly before {@code today - maxFileLifeTime} are eligible. Uploads whose
-     * physical file cannot be removed from the filesystem are not soft-deleted.
+     * strictly before {@code today - maxFileLifeTime} are eligible. Each one is deleted on
+     * its own, and one whose bytes cannot be removed from storage stays live.
      *
      * @param maxFileLifeTime maximum upload age in days
      */
@@ -152,24 +152,21 @@ public class ScheduleService {
             return;
         }
 
-        List<Long> deletedIds = new ArrayList<>();
+        int deleted = 0;
         for (Upload file : filesForDeletion) {
-            logger.info("Attempting filesystem delete for file: {}", file);
-            boolean deleted = fileLifecycleService.deleteFileFromFileSystem(file.uuid);
-            if (deleted) {
-                deletedIds.add(file.id);
-            } else {
-                logger.error("Failed to delete file from filesystem: {}", file);
+            logger.info("Attempting to delete expired upload: {}", file);
+            try {
+                if (fileLifecycleService.deleteFileFromDatabaseAndFileSystem(file.uuid, null, null)) {
+                    deleted++;
+                } else {
+                    logger.error("Failed to delete expired upload: {}", file);
+                }
+            } catch (RuntimeException e) {
+                logger.error("Failed to delete expired upload: {}", file, e);
             }
         }
-
-        if (!deletedIds.isEmpty()) {
-            // Delegate DB work to the helper so the operation runs inside a real transaction.
-            scheduleTransactionHelper.deleteFilesAndHistory(deletedIds);
-            logger.info("Deleted {} files (threshold date: {})", deletedIds.size(), thresholdDate);
-        } else {
-            logger.warn("No database soft-deletions performed; all filesystem deletions failed or nothing matched");
-        }
+        logger.info("Deleted {} of {} expired files (threshold date: {})",
+                deleted, filesForDeletion.size(), thresholdDate);
     }
 
     /**
@@ -246,18 +243,16 @@ public class ScheduleService {
      * expiry date or exhausted their use allowance. Upload-share links also have their
      * associated re-encrypted sidecars removed. Runs daily at 03:30.
      *
-     * <p>DB rows are deleted first (inside a transaction via the helper) so that a
-     * crash after the DB delete but before any sidecar cleanup leaves orphaned sidecars
-     * rather than dangling token records — orphaned sidecars are cleaned up by the
-     * daily {@link #cleanDatabaseFromDeletedFiles()} scan.
+     * <p>DB rows are deleted and committed first, so that a failure before the sidecar
+     * cleanup leaves an unreferenced sidecar rather than a link without one.
      */
     @Scheduled(cron = "0 30 3 * * *")
     public void cleanShortLinks() {
         logger.info("Cleaning invalid short links");
         List<UploadShareLink> expiredShareLinks = shortLinkRepository.getShareTokenEntitiesForDeletion(LocalDate.now());
         if (!expiredShareLinks.isEmpty()) {
-            expiredShareLinks.forEach(token -> fileDownloadService.deleteShareSidecar(token));
             scheduleTransactionHelper.deleteExpiredShareTokens(expiredShareLinks);
+            expiredShareLinks.forEach(fileDownloadService::deleteShareSidecar);
             logger.info("Deleted {} invalid upload-share links", expiredShareLinks.size());
         } else {
             logger.debug("No invalid upload-share links found");

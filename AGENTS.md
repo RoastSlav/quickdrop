@@ -40,7 +40,7 @@ Self-hosted file sharing: Spring Boot 4.1 + Thymeleaf + SQLite (Flyway, Hibernat
 
 ## Migrations & persistence
 - Flyway migrations in `src/main/resources/db/migration/V*__*.sql` (currently up to V45 — check the directory for the latest). Baseline-on-migrate is enabled — **append a new `V{n+1}__...sql`, never edit existing files.** SQLite dialect is `org.hibernate.community.dialect.SQLiteDialect`.
-- Entities in `entity/`, Spring Data repos in `repository/`. Use `@Transactional` on service methods that mutate.
+- Entities in `entity/`, Spring Data repos in `repository/`. Use `@Transactional` on service methods that mutate. Such a transaction holds SQLite's single write lock from its first moment ([`SqliteTransactionConfig`](src/main/java/org/rostislav/quickdrop/config/SqliteTransactionConfig.java)), so keep storage and network I/O outside it: commit, then delete bytes.
 
 ## Pagination, search & cache
 - Public list (`/file/list`) and admin dashboard use `page`/`size`/`query` params backed by `Page<Upload>`-returning service methods on `FileQueryService` — reuse them and pass all three params through to templates.

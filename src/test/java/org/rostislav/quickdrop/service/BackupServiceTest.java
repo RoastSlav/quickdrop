@@ -4,16 +4,21 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.rostislav.quickdrop.entity.ApplicationSettingsEntity;
 import org.rostislav.quickdrop.entity.StoredFile;
 import org.rostislav.quickdrop.model.ApplicationSettingsViewModel;
 import org.rostislav.quickdrop.repository.FileRepository;
 import org.rostislav.quickdrop.support.QuickdropIntegrationTest;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.MessageSource;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import javax.sql.DataSource;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -25,8 +30,10 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ScheduledFuture;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * Tests {@link BackupService} against the test context's real (isolated, per-context) SQLite
@@ -47,6 +54,8 @@ class BackupServiceTest extends QuickdropIntegrationTest {
     private DataSource dataSource;
     @Autowired
     private FileRepository fileRepository;
+    @Autowired
+    private MessageSource messageSource;
 
     private Path dbFile;
     private Path backupDir;
@@ -56,7 +65,7 @@ class BackupServiceTest extends QuickdropIntegrationTest {
     void setUp() {
         dbFile = tempDir.resolve("quickdrop.db");
         backupDir = tempDir.resolve("db-backups");
-        backupService = new BackupService(applicationSettingsService, analyticsService, dataSource, dbFile, backupDir);
+        backupService = new BackupService(applicationSettingsService, analyticsService, dataSource, messageSource, dbFile, backupDir);
     }
 
     @AfterEach
@@ -159,6 +168,117 @@ class BackupServiceTest extends QuickdropIntegrationTest {
         backupService.uploadBackup(new MockMultipartFile("file", "external.db", "application/octet-stream", validSqliteBytes));
 
         assertEquals(2, backupService.listBackups().size(), "an upload must be pruned like any other backup once past maxBackups");
+    }
+
+    // uploadBackup and restoreBackup: only databases this application can start on
+
+    private Path backupOf(String name) throws IOException {
+        Files.createDirectories(backupDir);
+        return backupDir.resolve(name);
+    }
+
+    private static MockMultipartFile asUpload(Path database) throws IOException {
+        return new MockMultipartFile("file", "external.db", "application/octet-stream", Files.readAllBytes(database));
+    }
+
+    private void assertUploadRejected(Path database) throws IOException {
+        BackupService.BackupResult result = backupService.uploadBackup(asUpload(database));
+
+        assertFalse(result.success(), "the upload must be rejected");
+        assertTrue(backupService.listBackups().isEmpty(), "a rejected upload must not be listed");
+    }
+
+    private void assertRestoreRejected(Path backup) {
+        BackupService.BackupResult result = backupService.restoreBackup(backup.getFileName().toString());
+
+        assertFalse(result.success(), "the restore must be rejected");
+        assertFalse(Files.exists(Path.of(dbFile + PendingRestoreApplier.PENDING_SUFFIX)),
+                "a rejected restore must not stage anything");
+    }
+
+    private Path newerSchemaDatabase(Path database) throws Exception {
+        SqliteFixtures.quickDropDatabase(database, "latest");
+        return SqliteFixtures.database(database,
+                "INSERT INTO flyway_schema_history (installed_rank, version, description, type, script, installed_by, execution_time, success) "
+                        + "VALUES (9999, '9999', 'later', 'SQL', 'V9999__later.sql', '', 0, 1)");
+    }
+
+    @Test
+    void uploadBackup_unrelatedSqliteDatabase_isRejected() throws Exception {
+        assertUploadRejected(SqliteFixtures.database(tempDir.resolve("other.db"), "CREATE TABLE t(x INTEGER)"));
+    }
+
+    @Test
+    void uploadBackup_anotherApplicationsMigratedDatabase_isRejected() throws Exception {
+        assertUploadRejected(SqliteFixtures.database(tempDir.resolve("other.db"),
+                "CREATE TABLE flyway_schema_history(version TEXT)", "CREATE TABLE t(x INTEGER)"));
+    }
+
+    @Test
+    void uploadBackup_quickDropTablesWithoutMigrationHistory_isRejected() throws Exception {
+        Path database = SqliteFixtures.quickDropDatabase(tempDir.resolve("no-history.db"), "latest");
+
+        assertUploadRejected(SqliteFixtures.database(database, "DROP TABLE flyway_schema_history"));
+    }
+
+    @Test
+    void uploadBackup_newerSchema_isRejected() throws Exception {
+        assertUploadRejected(newerSchemaDatabase(tempDir.resolve("newer.db")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "30", "45"})
+    void uploadBackup_olderSchema_isAcceptedAndRestorable(String version) throws Exception {
+        Path database = SqliteFixtures.quickDropDatabase(tempDir.resolve("older.db"), version);
+
+        BackupService.BackupResult uploaded = backupService.uploadBackup(asUpload(database));
+        assertTrue(uploaded.success(), () -> "upload should succeed: " + uploaded.message());
+
+        BackupService.BackupResult restored = backupService.restoreBackup(uploaded.message());
+        assertTrue(restored.success(), () -> "restore should succeed: " + restored.message());
+
+        PendingRestoreApplier.applyIfPending(dbFile);
+        assertDoesNotThrow(() -> SqliteFixtures.quickDropDatabase(dbFile, "latest"),
+                "the next startup must be able to migrate the restored database");
+    }
+
+    @Test
+    void restoreBackup_unrelatedSqliteDatabase_isRejectedAndNotStaged() throws Exception {
+        Path backup = SqliteFixtures.database(backupOf("quickdrop-2020-01-01T00-00-00-000.db"), "CREATE TABLE t(x INTEGER)");
+
+        assertRestoreRejected(backup);
+    }
+
+    @Test
+    void restoreBackup_newerSchema_isRejectedAndNotStaged() throws Exception {
+        assertRestoreRejected(newerSchemaDatabase(backupOf("quickdrop-2020-01-01T00-00-00-000.db")));
+    }
+
+    @Test
+    void restoreBackup_copyFailingPartway_leavesNothingToApply() throws Exception {
+        String backup = backupService.createBackup().message();
+        Files.writeString(dbFile, "still-live-content");
+
+        // Behaves like a full disk: part of the target is written, then the copy fails.
+        try (MockedStatic<Files> ignored = mockStatic(Files.class, invocation -> {
+            if (invocation.getMethod().getName().equals("copy") && invocation.getArguments()[0] instanceof Path) {
+                try (FileOutputStream partial = new FileOutputStream(((Path) invocation.getArgument(1)).toFile())) {
+                    partial.write(1);
+                }
+                throw new IOException("No space left on device");
+            }
+            return invocation.callRealMethod();
+        })) {
+            assertFalse(backupService.restoreBackup(backup).success());
+        }
+
+        PendingRestoreApplier.applyIfPending(dbFile);
+
+        assertEquals("still-live-content", Files.readString(dbFile));
+        try (Stream<Path> left = Files.list(tempDir)) {
+            assertEquals(List.of(), left.filter(path -> path.getFileName().toString().startsWith("quickdrop.db."))
+                    .toList(), "no partial file may be left beside the database");
+        }
     }
 
     // pruning

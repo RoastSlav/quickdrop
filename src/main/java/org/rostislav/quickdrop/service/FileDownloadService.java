@@ -12,7 +12,9 @@ import org.rostislav.quickdrop.storage.StorageService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
@@ -22,7 +24,6 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
@@ -91,6 +92,11 @@ public class FileDownloadService {
         if (fileEntity.deleted) {
             logger.info("Download attempted for soft-deleted file: {}", uuid);
             return ResponseEntity.notFound().build();
+        }
+        if (HttpMethod.HEAD.matches(request.getMethod())) {
+            return storageService.exists(fileEntity.uuid)
+                    ? downloadHeaders(fileEntity).build()
+                    : ResponseEntity.notFound().build();
         }
 
         String password = fileQueryService.getFilePasswordFromSessionToken(request);
@@ -182,7 +188,7 @@ public class FileDownloadService {
 
         StreamingResponseBody body = getStreamingResponseBody(inputStream);
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + previewFileName + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename(previewFileName, StandardCharsets.UTF_8).build().toString())
                 .header(HttpHeaders.CONTENT_TYPE, contentType)
                 .header(HttpHeaders.CACHE_CONTROL, "no-cache, no-store, must-revalidate")
                 .header("X-Content-Type-Options", "nosniff")
@@ -308,6 +314,21 @@ public class FileDownloadService {
     }
 
     /**
+     * Whether {@link #streamFileByShareToken} would serve this request, without claiming a
+     * download, logging or notifying. Used to answer {@code HEAD}.
+     */
+    public boolean isShareDownloadAvailable(UploadShareLink shareTokenEntity, HttpServletRequest request) {
+        if (storageHealthService.isStorageDown() || !validateShareToken(shareTokenEntity)) {
+            return false;
+        }
+        if (shareTokenEntity.shareKeyHash == null) {
+            return true;
+        }
+        return storageService.exists(shareTokenEntity.upload.uuid + "-share-" + shareTokenEntity.code)
+                && request.getSession().getAttribute("share-key-" + shareTokenEntity.code) != null;
+    }
+
+    /**
      * Deletes the re-encrypted sidecar file for {@code token}, if one exists.
      *
      * <p>No-op for tokens without a {@code shareKeyHash} — unencrypted shares have no sidecar.
@@ -351,12 +372,15 @@ public class FileDownloadService {
             }
         };
 
+        return downloadHeaders(upload).body(responseBody);
+    }
+
+    private ResponseEntity.BodyBuilder downloadHeaders(Upload upload) {
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + URLEncoder.encode(upload.name, StandardCharsets.UTF_8) + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(upload.name, StandardCharsets.UTF_8).build().toString())
                 .header(HttpHeaders.CONTENT_TYPE, "application/octet-stream")
                 .header(HttpHeaders.CONTENT_LENGTH, String.valueOf(upload.size))
-                .header("X-Accel-Buffering", "no")
-                .body(responseBody);
+                .header("X-Accel-Buffering", "no");
     }
 
     private void updateShareTokenAfterDownload(UploadShareLink shareTokenEntity, Upload upload) {

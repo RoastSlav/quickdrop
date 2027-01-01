@@ -18,12 +18,10 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
 
 import static org.rostislav.quickdrop.util.FileUtils.*;
 
@@ -31,7 +29,7 @@ import static org.rostislav.quickdrop.util.FileUtils.*;
  * Streams file content to the browser — direct downloads, in-browser previews, and
  * share-token downloads.
  *
- * <p>Handles both plaintext and AES-encrypted files, SVG rasterization for preview,
+ * <p>Handles both plaintext and AES-encrypted files, in-browser preview,
  * and share-token lifecycle (download counter decrement, expiry, sidecar cleanup).
  */
 @Service
@@ -41,7 +39,6 @@ public class FileDownloadService {
     private final UploadRepository uploadRepository;
     private final ApplicationSettingsService applicationSettingsService;
     private final EncryptionService encryptionService;
-    private final SvgRasterizationService svgRasterizationService;
     private final ShortLinkRepository shortLinkRepository;
     private final ActivityLogRepository activityLogRepository;
     private final NotificationService notificationService;
@@ -52,7 +49,6 @@ public class FileDownloadService {
     public FileDownloadService(UploadRepository uploadRepository,
                                ApplicationSettingsService applicationSettingsService,
                                EncryptionService encryptionService,
-                               SvgRasterizationService svgRasterizationService,
                                ShortLinkRepository shortLinkRepository,
                                ActivityLogRepository activityLogRepository,
                                NotificationService notificationService,
@@ -62,7 +58,6 @@ public class FileDownloadService {
         this.uploadRepository = uploadRepository;
         this.applicationSettingsService = applicationSettingsService;
         this.encryptionService = encryptionService;
-        this.svgRasterizationService = svgRasterizationService;
         this.shortLinkRepository = shortLinkRepository;
         this.activityLogRepository = activityLogRepository;
         this.notificationService = notificationService;
@@ -115,9 +110,8 @@ public class FileDownloadService {
     /**
      * Streams the file identified by {@code uuid} for in-browser preview.
      *
-     * <p>SVG files are rasterized to PNG before streaming. Returns 428 (Precondition Required)
-     * when the file exceeds the configured preview size limit unless {@code manualOverride}
-     * is {@code true}. Strict security headers are applied to prevent the browser from
+     * <p>Returns 428 (Precondition Required) when the file exceeds the configured preview size
+     * limit unless {@code manualOverride} is {@code true}. Strict security headers are applied to prevent the browser from
      * executing embedded scripts in the streamed content.
      *
      * @param manualOverride when {@code true}, bypasses the file-size preview limit
@@ -165,23 +159,10 @@ public class FileDownloadService {
         }
 
         String contentType = guessContentType(fileEntity.name, isImage, isText, isPdf);
-        String previewFileName = fileEntity.name;
-
-        if (isSvgFile(fileEntity.name)) {
-            try {
-                byte[] pngPreview = svgRasterizationService.rasterizeToPng(inputStream);
-                inputStream = new ByteArrayInputStream(pngPreview);
-                contentType = "image/png";
-                previewFileName = fileEntity.name + ".png";
-            } catch (IOException e) {
-                logger.warn("Failed to rasterize SVG preview for file {}: {}", uuid, e.getMessage());
-                return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE).build();
-            }
-        }
 
         StreamingResponseBody body = getStreamingResponseBody(inputStream);
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + previewFileName + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + fileEntity.name + "\"")
                 .header(HttpHeaders.CONTENT_TYPE, contentType)
                 .header(HttpHeaders.CACHE_CONTROL, "no-cache, no-store, must-revalidate")
                 .header("X-Content-Type-Options", "nosniff")
@@ -359,10 +340,6 @@ public class FileDownloadService {
             shortLinkRepository.deleteByIdTransactional(shareTokenEntity.getId());
         }
         logger.info("Share token updated. Upload streamed successfully: {}", upload.name);
-    }
-
-    private boolean isSvgFile(String fileName) {
-        return fileName != null && fileName.toLowerCase(Locale.ROOT).endsWith(".svg");
     }
 
     private void logHistory(Upload upload, HttpServletRequest request, EventType eventType) {

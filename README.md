@@ -74,8 +74,8 @@ hand out expiring share links, and administer everything from a web admin panel 
 ### File previews
 
 - Images (PNG, JPEG, GIF, WebP, SVG), plain text and code, PDF, JSON, and CSV/TSV.
-- SVGs are transcoded to PNG server-side with Apache Batik; script execution and external resource loading are disabled
-  during transcoding.
+- SVGs are served as uploaded and drawn by the browser; a sandbox `Content-Security-Policy` stops their scripts from
+  running.
 - Previews above a configurable size require a manual click instead of auto-loading.
 
 ### Share links

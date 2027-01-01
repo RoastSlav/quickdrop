@@ -1,5 +1,6 @@
 package org.rostislav.quickdrop.storage;
 
+import com.azure.core.util.BinaryData;
 import com.azure.storage.blob.BlobContainerClient;
 import com.azure.storage.blob.BlobContainerClientBuilder;
 import com.azure.storage.blob.models.BlobItem;
@@ -74,6 +75,15 @@ public class AzureBlobStorageService implements StorageService {
                     .getBlobOutputStream(true);
         } catch (Exception e) {
             throw new IOException("Failed to open Azure blob output stream: " + key, e);
+        }
+    }
+
+    @Override
+    public void replace(String key, byte[] content) throws IOException {
+        try {
+            getClient().getBlobClient(blobName(key)).upload(BinaryData.fromBytes(content), true);
+        } catch (Exception e) {
+            throw new IOException("Failed to replace Azure blob: " + key, e);
         }
     }
 

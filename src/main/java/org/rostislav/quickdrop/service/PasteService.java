@@ -9,6 +9,7 @@ import org.rostislav.quickdrop.model.PasteEntityView;
 import org.rostislav.quickdrop.model.UploadRequest;
 import org.rostislav.quickdrop.repository.ActivityLogRepository;
 import org.rostislav.quickdrop.repository.PasteRepository;
+import org.rostislav.quickdrop.storage.StorageService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.cache.annotation.CacheEvict;
@@ -18,18 +19,18 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 
-import java.io.FileInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 
 import org.rostislav.quickdrop.model.RequesterInfo;
 import static org.rostislav.quickdrop.util.FileUtils.getRequesterInfo;
@@ -54,6 +55,10 @@ import static org.rostislav.quickdrop.util.FileUtils.getRequesterInfo;
 public class PasteService {
     private static final Logger logger = LoggerFactory.getLogger(PasteService.class);
 
+    // Striped by UUID, so saves of one paste run one at a time.
+    private final ReentrantLock[] editLocks =
+            Stream.generate(ReentrantLock::new).limit(32).toArray(ReentrantLock[]::new);
+
     private final PasteRepository pasteRepository;
     private final ActivityLogRepository activityLogRepository;
     private final ApplicationSettingsService applicationSettingsService;
@@ -62,6 +67,8 @@ public class PasteService {
     private final AsyncFileMergeService asyncFileMergeService;
     private final NotificationService notificationService;
     private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
+    private final StorageService storageService;
+    private final ShortLinkService shortLinkService;
 
     @Lazy
     public PasteService(PasteRepository pasteRepository,
@@ -71,7 +78,9 @@ public class PasteService {
                         SessionService sessionService,
                         @Lazy AsyncFileMergeService asyncFileMergeService,
                         @Lazy NotificationService notificationService,
-                        org.springframework.security.crypto.password.PasswordEncoder passwordEncoder) {
+                        org.springframework.security.crypto.password.PasswordEncoder passwordEncoder,
+                        StorageService storageService,
+                        @Lazy ShortLinkService shortLinkService) {
         this.pasteRepository = pasteRepository;
         this.activityLogRepository = activityLogRepository;
         this.applicationSettingsService = applicationSettingsService;
@@ -80,6 +89,8 @@ public class PasteService {
         this.asyncFileMergeService = asyncFileMergeService;
         this.notificationService = notificationService;
         this.passwordEncoder = passwordEncoder;
+        this.storageService = storageService;
+        this.shortLinkService = shortLinkService;
     }
 
     /**
@@ -141,7 +152,7 @@ public class PasteService {
      * @param editOnly when {@code true} the password guards editing only; viewing is public
      *                 (also suppresses AES encryption so content can be served without a key)
      * @return the saved {@link Upload} (a {@link Paste} instance), or {@code null} on failure
-     * @throws IOException if writing the paste to disk fails
+     * @throws IOException if storing the paste fails
      */
     @CacheEvict(value = {"publicFiles", "adminFiles", "adminPastes", "adminDeletedPastes", "analytics"}, allEntries = true)
     public Upload createPaste(String title,
@@ -198,6 +209,10 @@ public class PasteService {
     /**
      * Overwrites the content of an existing paste.
      *
+     * <p>A failed write keeps the previous content. Share links are removed when the
+     * content or password of an encrypted paste changes, since they would serve the old
+     * copy or ciphertext.
+     *
      * <p>Returns {@code null} if the UUID does not refer to a paste or if the paste is
      * already immutable. Throws {@link IllegalArgumentException} if the paste is encrypted
      * but no valid session exists.
@@ -212,7 +227,9 @@ public class PasteService {
      *                         already uses for {@code appPassword}/{@code smtpPassword}). A
      *                         non-blank value sets/changes it. {@code editOnly} is fixed at
      *                         creation and not editable here.
+     * @param expectedVersion  {@link Paste#version} as it was when the editor loaded the paste
      * @return the updated {@link Paste}, or {@code null} if the UUID is not a paste or is immutable
+     * @throws StalePasteException      if the paste was edited since that version
      * @throws IOException              if writing the new content fails
      * @throws IllegalArgumentException if the paste is currently encrypted but no valid session exists
      */
@@ -224,80 +241,88 @@ public class PasteService {
                              boolean keepIndefinitely,
                              boolean setImmutable,
                              String password,
+                             long expectedVersion,
                              HttpServletRequest request) throws IOException {
-        Optional<Paste> byUuid = pasteRepository.findByUUID(uuid);
-        if (byUuid.isEmpty()) {
-            return null;
+        ReentrantLock lock = editLocks[Math.floorMod(uuid.hashCode(), editLocks.length)];
+        lock.lock();
+        try {
+            Paste paste = pasteRepository.findByUUID(uuid).orElse(null);
+            if (paste == null) {
+                return null;
+            }
+            if (paste.deleted) {
+                logger.warn("Attempted to edit soft-deleted paste: {}", uuid);
+                return null;
+            }
+            if (paste.version != expectedVersion) {
+                throw new StalePasteException(uuid);
+            }
+            if (paste.immutable) {
+                logger.warn("Attempted to edit immutable paste: {}", uuid);
+                return null;
+            }
+
+            // Proof of current access: an already-encrypted paste requires a valid session before
+            // ANY edit is allowed, including changing its own password.
+            String existingPassword = paste.encrypted ? getFilePasswordFromSessionToken(request) : null;
+            if (paste.encrypted && (existingPassword == null || existingPassword.isBlank())) {
+                throw new IllegalArgumentException("Valid paste session is required to edit encrypted pastes.");
+            }
+
+            // Blank password = leave the current password state untouched (see javadoc); only the
+            // controller-level isUploadPasswordEnabled() gate needs to run when actually changing it,
+            // so pass null through resolvePasteUploadOptions when nothing is being changed.
+            boolean changingPassword = password != null && !password.isBlank();
+            PasteUploadOptions options = resolvePasteUploadOptions(keepIndefinitely, changingPassword ? password : null, request);
+            byte[] contentBytes = (content == null ? "" : content).getBytes(StandardCharsets.UTF_8);
+            validatePasteSize(contentBytes);
+
+            // An encrypted paste stays encrypted when the global setting is later switched off.
+            // editOnly pastes are never encrypted: their content is publicly viewable.
+            boolean encrypt = changingPassword
+                    ? !paste.editOnly && (paste.encrypted || applicationSettingsService.isEncryptionEnabled())
+                    : paste.encrypted;
+            String encryptionPassword = changingPassword ? options.password() : existingPassword;
+            String passwordHash = changingPassword ? passwordEncoder.encode(options.password()) : paste.passwordHash;
+            boolean linksOutdated = encrypt
+                    && (changingPassword || contentDiffers(paste, existingPassword, contentBytes));
+
+            storageService.replace(uuid, encrypt ? encrypt(contentBytes, encryptionPassword) : contentBytes);
+
+            // Reloaded because the write can be slow and the row may have changed meanwhile.
+            paste = pasteRepository.findByUUID(uuid).orElse(null);
+            if (paste == null || paste.deleted) {
+                storageService.delete(uuid);
+                return null;
+            }
+            if (linksOutdated) {
+                shortLinkService.purgeLinksForUpload(paste);
+            }
+
+            paste.name = sanitizePasteFileName(title, syntax);
+            paste.description = null;
+            paste.size = contentBytes.length;
+            paste.encrypted = encrypt;
+            paste.passwordHash = passwordHash;
+            if (canSetKeepIndefinitely(request)) {
+                paste.keepIndefinitely = options.keepIndefinitely();
+            }
+            paste.hidden = true;
+            paste.uploadDate = LocalDate.now();
+            if (setImmutable) {
+                paste.immutable = true; // ratchet: can set but never unset via this path
+            }
+            paste.version++;
+
+            pasteRepository.save(paste);
+
+            RequesterInfo info = getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
+            activityLogRepository.save(new ActivityLog(paste, EventType.PASTE_EDIT, info.ipAddress(), info.userAgent()));
+            notificationService.notifyFileAction(paste, EventType.PASTE_EDIT);
+            return paste;
+        } finally {
+            lock.unlock();
         }
-
-        Paste paste = byUuid.get();
-        if (paste.deleted) {
-            logger.warn("Attempted to edit soft-deleted paste: {}", uuid);
-            return null;
-        }
-        if (paste.immutable) {
-            logger.warn("Attempted to edit immutable paste: {}", uuid);
-            return null;
-        }
-
-        // Proof of current access: an already-encrypted paste requires a valid session before
-        // ANY edit is allowed, including changing its own password -- unchanged from before
-        // this method could set a new password.
-        String existingPassword = paste.encrypted ? getFilePasswordFromSessionToken(request) : null;
-        if (paste.encrypted && (existingPassword == null || existingPassword.isBlank())) {
-            throw new IllegalArgumentException("Valid paste session is required to edit encrypted pastes.");
-        }
-
-        // Blank password = leave the current password state untouched (see javadoc); only the
-        // controller-level isUploadPasswordEnabled() gate needs to run when actually changing it,
-        // so pass null through resolvePasteUploadOptions when nothing is being changed.
-        boolean changingPassword = password != null && !password.isBlank();
-        PasteUploadOptions options = resolvePasteUploadOptions(keepIndefinitely, changingPassword ? password : null, request);
-        byte[] contentBytes = (content == null ? "" : content).getBytes(StandardCharsets.UTF_8);
-        validatePasteSize(contentBytes);
-
-        String contentEncryptionPassword;
-        if (changingPassword) {
-            // Mirrors FileLifecycleService#populateUpload's create-time logic exactly:
-            // passwordHash is set whenever a non-blank password is given; `encrypted`
-            // additionally requires the global encryption setting and is always false for
-            // editOnly pastes (content stays publicly viewable even when a password guards
-            // editing). options.password() is guaranteed non-blank here: the controller already
-            // rejects a non-blank password when upload passwords are globally disabled.
-            boolean effectiveEncrypted = applicationSettingsService.isEncryptionEnabled() && !paste.editOnly;
-            contentEncryptionPassword = effectiveEncrypted ? options.password() : null;
-            paste.encrypted = effectiveEncrypted;
-            paste.passwordHash = passwordEncoder.encode(options.password());
-        } else {
-            // Unchanged: re-encrypt with the same existing password if the paste already had
-            // one; paste.encrypted / paste.passwordHash are left exactly as they are.
-            contentEncryptionPassword = paste.encrypted ? existingPassword : null;
-        }
-
-        Path storagePath = Path.of(applicationSettingsService.getFileStoragePath());
-        Path filePath = storagePath.resolve(paste.uuid);
-        Path tempPath = storagePath.resolve(paste.uuid + "-paste-tmp");
-
-        Files.createDirectories(storagePath);
-        writeContentToFile(tempPath, contentBytes, contentEncryptionPassword);
-        Files.move(tempPath, filePath, StandardCopyOption.REPLACE_EXISTING);
-
-        paste.name = sanitizePasteFileName(title, syntax);
-        paste.description = null;
-        paste.size = contentBytes.length;
-        paste.keepIndefinitely = options.keepIndefinitely();
-        paste.hidden = true;
-        paste.uploadDate = LocalDate.now();
-        if (setImmutable) {
-            paste.immutable = true; // ratchet: can set but never unset via this path
-        }
-
-        pasteRepository.save(paste);
-
-        RequesterInfo info = getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
-        activityLogRepository.save(new ActivityLog(paste, EventType.PASTE_EDIT, info.ipAddress(), info.userAgent()));
-        notificationService.notifyFileAction(paste, EventType.PASTE_EDIT);
-        return paste;
     }
 
     /**
@@ -315,16 +340,29 @@ public class PasteService {
         }
 
         Paste paste = byUuid.get();
-        Path filePath = Path.of(applicationSettingsService.getFileStoragePath(), paste.uuid);
         String password = getFilePasswordFromSessionToken(request);
 
-        try (InputStream inputStream = paste.encrypted
-                ? encryptionService.getDecryptedInputStream(filePath.toFile(), password)
-                : new FileInputStream(filePath.toFile())) {
-            return new String(inputStream.readAllBytes(), StandardCharsets.UTF_8);
+        try {
+            return new String(readContent(paste, password), StandardCharsets.UTF_8);
         } catch (Exception e) {
             logger.error("Unable to read paste content for {}: {}", uuid, e.getMessage());
             return null;
+        }
+    }
+
+    private byte[] readContent(Paste paste, String password) throws Exception {
+        InputStream raw = storageService.getInputStream(paste.uuid);
+        try (InputStream in = paste.encrypted ? encryptionService.getDecryptedInputStream(raw, password) : raw) {
+            return in.readAllBytes();
+        }
+    }
+
+    private boolean contentDiffers(Paste paste, String password, byte[] newContent) {
+        try {
+            return !Arrays.equals(readContent(paste, password), newContent);
+        } catch (Exception e) {
+            logger.warn("Unable to compare paste content for {}: {}", paste.uuid, e.getMessage());
+            return true;
         }
     }
 
@@ -364,12 +402,15 @@ public class PasteService {
     private PasteUploadOptions resolvePasteUploadOptions(boolean keepIndefinitely,
                                                          String password,
                                                          HttpServletRequest request) {
-        boolean adminSession = sessionService.hasValidAdminSession(request);
-        boolean allowKeepIndefinitely = !applicationSettingsService.isKeepIndefinitelyAdminOnly() || adminSession;
-        boolean keepIndefinitelyValue = allowKeepIndefinitely && keepIndefinitely;
+        boolean keepIndefinitelyValue = canSetKeepIndefinitely(request) && keepIndefinitely;
         boolean uploadPasswordEnabled = applicationSettingsService.isUploadPasswordEnabled();
         String effectivePassword = uploadPasswordEnabled ? password : null;
         return new PasteUploadOptions(keepIndefinitelyValue, effectivePassword);
+    }
+
+    private boolean canSetKeepIndefinitely(HttpServletRequest request) {
+        return !applicationSettingsService.isKeepIndefinitelyAdminOnly()
+                || sessionService.hasValidAdminSession(request);
     }
 
     /**
@@ -407,25 +448,14 @@ public class PasteService {
         return sanitized + extension;
     }
 
-    /**
-     * Writes byte content to a file, encrypting it if a password is provided and
-     * encryption is enabled. Any pre-existing file at {@code outputPath} is deleted first.
-     *
-     * @param password optional encryption password; {@code null} or blank writes plaintext
-     * @throws IOException if writing fails
-     */
-    private void writeContentToFile(Path outputPath, byte[] contentBytes, String password) throws IOException {
-        Files.deleteIfExists(outputPath);
-        boolean encrypt = password != null && !password.isBlank() && applicationSettingsService.isEncryptionEnabled();
-        if (!encrypt) {
-            Files.write(outputPath, contentBytes);
-            return;
-        }
-        try (OutputStream encryptedOut = encryptionService.getEncryptedOutputStream(outputPath.toFile(), password)) {
-            encryptedOut.write(contentBytes);
+    private byte[] encrypt(byte[] content, String password) throws IOException {
+        ByteArrayOutputStream encrypted = new ByteArrayOutputStream();
+        try (OutputStream out = encryptionService.getEncryptedOutputStream(encrypted, password)) {
+            out.write(content);
         } catch (Exception e) {
-            throw new IOException("Failed to write encrypted paste", e);
+            throw new IOException("Failed to encrypt paste", e);
         }
+        return encrypted.toByteArray();
     }
 
     /**

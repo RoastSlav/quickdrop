@@ -13,6 +13,7 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
@@ -96,6 +97,23 @@ public class WebDavStorageService implements StorageService {
             };
         } catch (IOException e) {
             throw new IOException("WebDAV write setup failed for " + key, e);
+        }
+    }
+
+    @Override
+    public void replace(String key, byte[] content) throws IOException {
+        // A PUT straight onto the key can leave it truncated, so upload beside it and MOVE over.
+        String temp = fullUrl(key + "." + UUID.randomUUID() + ".tmp");
+        try {
+            getSardine().put(temp, content);
+            getSardine().move(temp, fullUrl(key), true);
+        } catch (Exception e) {
+            try {
+                getSardine().delete(temp);
+            } catch (Exception cleanup) {
+                logger.debug("No temporary WebDAV object to remove for {}", key);
+            }
+            throw new IOException("WebDAV replace failed for " + key, e);
         }
     }
 

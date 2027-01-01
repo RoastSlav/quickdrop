@@ -36,6 +36,12 @@ public interface StorageService {
      */
     OutputStream getOutputStream(String key) throws IOException;
 
+    /**
+     * Overwrites the object identified by {@code key}; if the write fails, the previous
+     * content stays in place.
+     */
+    void replace(String key, byte[] content) throws IOException;
+
     boolean exists(String key);
 
     /**

@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -109,6 +110,18 @@ public class S3StorageService implements StorageService {
             return new S3MultipartOutputStream(fullKey, uploadId);
         } catch (S3Exception e) {
             throw new IOException("Failed to start S3 multipart upload for: " + key, e);
+        }
+    }
+
+    @Override
+    public void replace(String key, byte[] content) throws IOException {
+        try {
+            getClient().putObject(PutObjectRequest.builder()
+                    .bucket(bucket())
+                    .key(objectKey(key))
+                    .build(), RequestBody.fromBytes(content));
+        } catch (SdkException e) {
+            throw new IOException("Failed to replace S3 object: " + key, e);
         }
     }
 

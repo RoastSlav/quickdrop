@@ -70,6 +70,11 @@ class ActivityRetentionServiceTest extends QuickdropIntegrationTest {
         }
 
         @Override
+        public void replace(String key, byte[] content) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public InputStream getInputStream(String key) {
             throw new UnsupportedOperationException();
         }

@@ -6,8 +6,11 @@ import org.slf4j.LoggerFactory;
 import java.io.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * {@link StorageService} implementation backed by the local filesystem.
@@ -38,6 +41,19 @@ public class LocalStorageService implements StorageService {
         Path path = resolve(key);
         Files.createDirectories(path.getParent());
         return new FileOutputStream(path.toFile(), false);
+    }
+
+    @Override
+    public void replace(String key, byte[] content) throws IOException {
+        Path target = resolve(key);
+        Files.createDirectories(target.getParent());
+        Path temp = target.resolveSibling(target.getFileName() + "." + UUID.randomUUID() + ".tmp");
+        try {
+            Files.write(temp, content, StandardOpenOption.CREATE_NEW);
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
     }
 
     @Override

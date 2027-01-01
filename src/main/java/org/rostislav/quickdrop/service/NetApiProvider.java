@@ -2,13 +2,13 @@ package org.rostislav.quickdrop.service;
 
 import org.rostislav.quickdrop.util.AppPaths;
 import org.rostislav.quickdrop.util.Fnv1aHash;
+import org.rostislav.quickdrop.util.UrlCanonicalizer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.restclient.RestTemplateBuilder;
 import org.springframework.stereotype.Service;
 
 import java.net.URI;
 import java.nio.file.Path;
-import java.util.Locale;
 
 /**
  * Domain-blocklist reputation check backed by the
@@ -59,11 +59,11 @@ public class NetApiProvider extends AbstractHashFeedProvider implements Reputati
 
     @Override
     protected String normalizeLine(String rawLine) {
-        String trimmed = rawLine.strip().toLowerCase(Locale.ROOT);
+        String trimmed = rawLine.strip();
         if (trimmed.isEmpty() || trimmed.startsWith("#")) {
             return null;
         }
-        return trimmed;
+        return UrlCanonicalizer.host(trimmed);
     }
 
     @Override
@@ -75,7 +75,7 @@ public class NetApiProvider extends AbstractHashFeedProvider implements Reputati
         if (host == null) {
             return false;
         }
-        for (String candidate : suffixCandidates(host.toLowerCase(Locale.ROOT))) {
+        for (String candidate : suffixCandidates(host)) {
             if (tier1Contains(Fnv1aHash.hash64(candidate)) && tier2Confirm(candidate)) {
                 return true;
             }

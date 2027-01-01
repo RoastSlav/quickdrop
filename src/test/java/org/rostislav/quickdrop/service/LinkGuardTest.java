@@ -183,4 +183,21 @@ class LinkGuardTest {
         assertFalse(verdict.allowed());
         assertEquals("domain_rejected", verdict.reasonCode());
     }
+
+    @Test
+    void blocklistIgnoresATrailingDotOnTheHost() {
+        when(applicationSettingsService.getShortenerDomainRuleMode()).thenReturn("BLOCKLIST");
+        when(applicationSettingsService.getShortenerDomainRules()).thenReturn("evil.com");
+
+        assertEquals("domain_rejected", guardWithoutDnsCheck().checkForCreation("https://evil.com./page").reasonCode());
+        assertEquals("domain_rejected", guardWithoutDnsCheck().checkForRedirect("https://sub.evil.com./page").reasonCode());
+    }
+
+    @Test
+    void blocklistRuleWrittenWithSurroundingDotsStillMatches() {
+        when(applicationSettingsService.getShortenerDomainRuleMode()).thenReturn("BLOCKLIST");
+        when(applicationSettingsService.getShortenerDomainRules()).thenReturn(".evil.com.");
+
+        assertFalse(guardWithoutDnsCheck().checkForCreation("https://evil.com/page").allowed());
+    }
 }

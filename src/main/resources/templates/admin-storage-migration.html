@@ -186,6 +186,8 @@
                         </select>
                     </div>
                 </div>
+                <p class="text-xs mb-3" id="sameBackendHint" style="color:var(--c-warning-text);display:none"
+                   th:text="#{page.migration.sameBackend}">Choose two different backends.</p>
                 <button class="btn btn-gradient migration-start-btn mb-4"
                         id="startBtn"
                         onclick="startMigration()"
@@ -295,10 +297,7 @@
     // Track which backends were successfully tested this session.
     const testedOk = new Set();
 
-    (function initStartBtn() {
-        const btn = document.getElementById('startBtn');
-        if (btn && !isRunning) btn.disabled = true;
-    })();
+    updateStartBtn();
 
     // ── Polling ────────────────────────────────────────────────────────────────
     (function startPoll() {
@@ -371,7 +370,9 @@
         const destOk = dest === 'LOCAL' || testedOk.has(dest);
         const sourceCfg = backendConfigured[source] !== false;
         const destCfg = backendConfigured[dest] !== false;
-        btn.disabled = !(sourceOk && destOk && sourceCfg && destCfg);
+        const same = source === dest;
+        document.getElementById('sameBackendHint').style.display = same ? '' : 'none';
+        btn.disabled = same || !(sourceOk && destOk && sourceCfg && destCfg);
     }
 
     document.getElementById('sourceSelect').addEventListener('change', updateStartBtn);

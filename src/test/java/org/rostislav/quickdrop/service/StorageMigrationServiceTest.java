@@ -3,6 +3,9 @@ package org.rostislav.quickdrop.service;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.rostislav.quickdrop.repository.ShortLinkRepository;
@@ -12,6 +15,10 @@ import org.rostislav.quickdrop.storage.*;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.SequenceInputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -36,6 +43,8 @@ class StorageMigrationServiceTest {
     @Mock
     private ShortLinkRepository shareTokenRepository;
     @Mock
+    private ActivityRetentionService activityRetentionService;
+    @Mock
     private LocalStorageService localStorage;
     @Mock
     private S3StorageService s3Storage;
@@ -47,8 +56,12 @@ class StorageMigrationServiceTest {
     private WebDavStorageService webDavStorage;
 
     private StorageMigrationService newService() {
+        return newService(localStorage);
+    }
+
+    private StorageMigrationService newService(LocalStorageService local) {
         return new StorageMigrationService(uploadRepository, shareTokenRepository,
-                localStorage, s3Storage, azureStorage, sftpStorage, webDavStorage);
+                activityRetentionService, local, s3Storage, azureStorage, sftpStorage, webDavStorage);
     }
 
     private static StorageMigrationService.MigrationState awaitTerminal(StorageMigrationService service) throws InterruptedException {
@@ -110,8 +123,6 @@ class StorageMigrationServiceTest {
     void successfulMigrationCopiesEveryKeyAndReportsCompleted() throws Exception {
         when(uploadRepository.findAllActiveUuids()).thenReturn(List.of("u1", "u2"));
         when(shareTokenRepository.findShareSidecarKeys()).thenReturn(List.of());
-        when(localStorage.exists("u1")).thenReturn(true);
-        when(localStorage.exists("u2")).thenReturn(true);
         when(localStorage.getInputStream(anyString())).thenAnswer(inv -> new ByteArrayInputStream("data".getBytes()));
         when(s3Storage.getOutputStream(anyString())).thenAnswer(inv -> new ByteArrayOutputStream());
 
@@ -130,21 +141,100 @@ class StorageMigrationServiceTest {
 
     @Test
     @Timeout(10)
-    void keyMissingOnSourceIsSkippedNotFailed() throws Exception {
-        when(uploadRepository.findAllActiveUuids()).thenReturn(List.of("ghost-uuid"));
-        when(shareTokenRepository.findShareSidecarKeys()).thenReturn(List.of());
-        when(localStorage.exists("ghost-uuid")).thenReturn(false);
+    void sameSourceAndDestinationIsRejectedAndLeavesFilesIntact(@TempDir Path root) throws Exception {
+        LocalStorageService local = new LocalStorageService(root::toString);
+        Files.writeString(root.resolve("u1"), "content");
+        lenient().when(uploadRepository.findAllActiveUuids()).thenReturn(List.of("u1"));
+        StorageMigrationService service = newService(local);
+
+        assertThrows(IllegalArgumentException.class, () ->
+                service.start(new StorageMigrationService.MigrationDirection(StorageBackend.LOCAL, StorageBackend.LOCAL)));
+
+        awaitTerminal(service);
+        assertEquals("content", Files.readString(root.resolve("u1")));
+        assertEquals(StorageMigrationService.MigrationStatus.IDLE, service.getState().status());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @Timeout(10)
+    void unreadableSourceIsReportedAsFailure(boolean existsThrows) throws Exception {
+        when(uploadRepository.findAllActiveUuids()).thenReturn(List.of("u1"));
+        if (existsThrows) {
+            lenient().when(sftpStorage.exists("u1")).thenThrow(new IllegalStateException("host unreachable"));
+        } else {
+            lenient().when(sftpStorage.exists("u1")).thenReturn(false);
+        }
+        when(sftpStorage.getInputStream("u1")).thenThrow(new IOException("host unreachable"));
+
+        StorageMigrationService service = newService();
+        service.start(new StorageMigrationService.MigrationDirection(StorageBackend.SFTP, StorageBackend.S3));
+        StorageMigrationService.MigrationState state = awaitTerminal(service);
+
+        assertEquals(StorageMigrationService.MigrationStatus.COMPLETED_WITH_ERRORS, state.status());
+        assertEquals(1, state.total());
+        assertEquals(1, state.failed());
+        assertTrue(state.errors().get(0).contains("u1"));
+        verify(s3Storage, never()).getOutputStream(anyString());
+        verify(s3Storage, never()).delete(anyString());
+    }
+
+    @Test
+    @Timeout(10)
+    void keysAddedWhileRunningAreCopied() throws Exception {
+        when(uploadRepository.findAllActiveUuids()).thenReturn(List.of("u1"), List.of("u1", "u2"));
+        lenient().when(localStorage.exists(anyString())).thenReturn(true);
+        when(localStorage.getInputStream(anyString())).thenAnswer(inv -> new ByteArrayInputStream("data".getBytes()));
+        when(s3Storage.getOutputStream(anyString())).thenAnswer(inv -> new ByteArrayOutputStream());
 
         StorageMigrationService service = newService();
         service.start(new StorageMigrationService.MigrationDirection(StorageBackend.LOCAL, StorageBackend.S3));
+        StorageMigrationService.MigrationState state = awaitTerminal(service);
 
-        StorageMigrationService.MigrationState finalState = awaitTerminal(service);
+        assertEquals(StorageMigrationService.MigrationStatus.COMPLETED, state.status());
+        assertEquals(2, state.total());
+        assertEquals(2, state.migrated());
+        verify(localStorage, times(1)).getInputStream("u1");
+        verify(s3Storage).getOutputStream("u2");
+    }
 
-        assertEquals(StorageMigrationService.MigrationStatus.COMPLETED, finalState.status());
-        assertEquals(0, finalState.total(), "skipped keys should be decremented from the total, not counted as failures");
-        assertEquals(0, finalState.migrated());
-        assertEquals(0, finalState.failed());
-        verify(localStorage, never()).getInputStream(anyString());
+    @Test
+    @Timeout(10)
+    void keyDeletedWhileRunningIsNotAFailure() throws Exception {
+        when(uploadRepository.findAllActiveUuids()).thenReturn(List.of("u1"), List.of());
+        lenient().when(localStorage.exists("u1")).thenReturn(false);
+        lenient().when(localStorage.getInputStream("u1")).thenThrow(new IOException("no such file"));
+
+        StorageMigrationService service = newService();
+        service.start(new StorageMigrationService.MigrationDirection(StorageBackend.LOCAL, StorageBackend.S3));
+        StorageMigrationService.MigrationState state = awaitTerminal(service);
+
+        assertEquals(StorageMigrationService.MigrationStatus.COMPLETED, state.status());
+        assertEquals(0, state.total());
+        assertEquals(0, state.failed());
+        assertTrue(state.errors().isEmpty());
+    }
+
+    @Test
+    @Timeout(10)
+    void interruptedCopyLeavesNoPartialObjectOnDestination(@TempDir Path root) throws Exception {
+        LocalStorageService local = new LocalStorageService(root::toString);
+        when(uploadRepository.findAllActiveUuids()).thenReturn(List.of("u1"));
+        lenient().when(s3Storage.exists("u1")).thenReturn(true);
+        InputStream broken = new SequenceInputStream(new ByteArrayInputStream("half".getBytes()), new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new IOException("connection reset");
+            }
+        });
+        when(s3Storage.getInputStream("u1")).thenReturn(broken);
+
+        StorageMigrationService service = newService(local);
+        service.start(new StorageMigrationService.MigrationDirection(StorageBackend.S3, StorageBackend.LOCAL));
+        StorageMigrationService.MigrationState state = awaitTerminal(service);
+
+        assertEquals(1, state.failed());
+        assertFalse(Files.exists(root.resolve("u1")));
     }
 
     @Test
@@ -152,7 +242,6 @@ class StorageMigrationServiceTest {
     void copyFailureIsRecordedAndStatusReflectsPartialFailure() throws Exception {
         when(uploadRepository.findAllActiveUuids()).thenReturn(List.of("bad-uuid"));
         when(shareTokenRepository.findShareSidecarKeys()).thenReturn(List.of());
-        when(localStorage.exists("bad-uuid")).thenReturn(true);
         when(localStorage.getInputStream("bad-uuid")).thenThrow(new IOException("disk read error"));
 
         StorageMigrationService service = newService();

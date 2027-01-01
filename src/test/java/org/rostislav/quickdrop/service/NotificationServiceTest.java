@@ -1,5 +1,9 @@
 package org.rostislav.quickdrop.service;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -8,15 +12,23 @@ import org.rostislav.quickdrop.entity.Paste;
 import org.rostislav.quickdrop.entity.StoredFile;
 import org.rostislav.quickdrop.entity.Upload;
 import org.rostislav.quickdrop.model.EventType;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.restclient.RestTemplateBuilder;
 import org.springframework.context.MessageSource;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.mock.http.client.MockClientHttpRequest;
+import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -24,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withException;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withNoContent;
 
 /**
@@ -36,6 +49,9 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
  */
 @ExtendWith(MockitoExtension.class)
 class NotificationServiceTest {
+
+    private static final String SECRET_TOKEN = "s3cr3t-Webhook_Token";
+    private static final String SECRET_WEBHOOK = "https://discord.com/api/webhooks/123/" + SECRET_TOKEN;
 
     @Mock
     private ApplicationSettingsService settings;
@@ -493,12 +509,121 @@ class NotificationServiceTest {
                 .andExpect(method(HttpMethod.POST))
                 .andExpect(jsonPath("$.embeds[0].url").value("https://drop.example.com/admin/activity"))
                 .andExpect(jsonPath("$.embeds[0].description", containsString("](https://drop.example.com/file/uuid-0)")))
-                .andExpect(jsonPath("$.embeds[1].title", containsString("(2/")))
+                .andRespond(withNoContent());
+        serverRef.get().expect(ExpectedCount.manyTimes(), requestTo(webhook))
+                .andExpect(jsonPath("$.embeds[0].title", containsString("/")))
                 .andRespond(withNoContent());
 
         service.flushPending(true, false);
 
         serverRef.get().verify();
+    }
+
+    @Test
+    void flushPending_keepsEveryDiscordMessageWithinTheCombinedCharacterLimit() {
+        when(settings.getPublicBaseUrl()).thenReturn("https://drop.example.com");
+        List<String> bodies = flushQueuedUploads(150, "very-long-filename-for-batch-splitting-verification-");
+
+        assertTrue(bodies.size() > 1, "a batch this large needs several messages");
+        for (String body : bodies) {
+            List<Map<String, Object>> embeds = JsonPath.read(body, "$.embeds");
+            assertTrue(embeds.size() <= 10, "embeds in one message: " + embeds.size());
+            int characters = embeds.stream().mapToInt(NotificationServiceTest::textLength).sum();
+            assertTrue(characters <= 6000, "characters in one message: " + characters);
+        }
+        String sent = String.join("", bodies);
+        for (int i = 0; i < 150; i++) {
+            assertTrue(sent.contains("/file/uuid-" + i + ")"), "missing entry " + i);
+        }
+    }
+
+    @Test
+    void flushPending_failureLogDoesNotContainTheWebhookToken() {
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        NotificationService service = newBatchingService(serverRef);
+        service.notifyFileAction(someFile(), EventType.UPLOAD);
+        serverRef.get().expect(requestTo(SECRET_WEBHOOK))
+                .andRespond(withException(new IOException("connection reset")));
+
+        String logged = captureLog(() -> service.flushPending(true, false));
+
+        assertTrue(logged.contains("connection reset"), logged);
+        assertFalse(logged.contains(SECRET_TOKEN), logged);
+    }
+
+    @Test
+    void sendTestDiscord_failureDoesNotExposeTheWebhookTokenInLogOrResult() {
+        when(settings.getDiscordWebhookUrl()).thenReturn(SECRET_WEBHOOK);
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        NotificationService service = newMockBackedService(serverRef);
+        serverRef.get().expect(requestTo(SECRET_WEBHOOK))
+                .andRespond(withException(new IOException("connection reset")));
+        AtomicReference<NotificationService.NotificationTestResult> result = new AtomicReference<>();
+
+        String logged = captureLog(() -> result.set(service.sendTestDiscord()));
+
+        assertFalse(result.get().success());
+        assertTrue(logged.contains("connection reset"), logged);
+        assertFalse(logged.contains(SECRET_TOKEN), logged);
+        assertFalse(result.get().message().contains(SECRET_TOKEN), result.get().message());
+    }
+
+    private NotificationService newBatchingService(AtomicReference<MockRestServiceServer> serverRef) {
+        when(settings.isNotifyOnUpload()).thenReturn(true);
+        when(settings.isDiscordWebhookEnabled()).thenReturn(true);
+        when(settings.getDiscordWebhookUrl()).thenReturn(SECRET_WEBHOOK);
+        when(settings.isNotificationBatchEnabled()).thenReturn(true);
+        return newMockBackedService(serverRef);
+    }
+
+    private List<String> flushQueuedUploads(int count, String namePrefix) {
+        AtomicReference<MockRestServiceServer> serverRef = new AtomicReference<>();
+        NotificationService service = newBatchingService(serverRef);
+        for (int i = 0; i < count; i++) {
+            StoredFile file = new StoredFile();
+            file.uuid = "uuid-" + i;
+            file.name = namePrefix + i + ".tar.gz";
+            file.size = 2048;
+            service.notifyFileAction(file, EventType.UPLOAD);
+        }
+        List<String> bodies = new ArrayList<>();
+        serverRef.get().expect(ExpectedCount.manyTimes(), requestTo(SECRET_WEBHOOK))
+                .andRespond(request -> {
+                    bodies.add(((MockClientHttpRequest) request).getBodyAsString());
+                    return withNoContent().createResponse(request);
+                });
+
+        service.flushPending(true, false);
+
+        return bodies;
+    }
+
+    /** Characters Discord counts towards the per-message embed limit. */
+    @SuppressWarnings("unchecked")
+    private static int textLength(Map<String, Object> embed) {
+        int length = ((String) embed.getOrDefault("title", "")).length()
+                + ((String) embed.getOrDefault("description", "")).length();
+        Map<String, Object> footer = (Map<String, Object>) embed.get("footer");
+        if (footer != null) {
+            length += ((String) footer.get("text")).length();
+        }
+        for (Map<String, Object> field : (List<Map<String, Object>>) embed.getOrDefault("fields", List.of())) {
+            length += ((String) field.get("name")).length() + ((String) field.get("value")).length();
+        }
+        return length;
+    }
+
+    private static String captureLog(Runnable action) {
+        Logger logger = (Logger) LoggerFactory.getLogger(NotificationService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(appender);
+        }
+        return appender.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.joining("\n"));
     }
 
     @Test

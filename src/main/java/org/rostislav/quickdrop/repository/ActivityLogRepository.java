@@ -64,7 +64,7 @@ public interface ActivityLogRepository extends JpaRepository<ActivityLog, Long> 
      * <p>{@code eventTypes} must be non-empty -- a collection param can't be null-checked in
      * JPQL, so callers with no type filter pass every {@link EventType} instead of {@code null}.
      */
-    @Query(value = "SELECT h FROM ActivityLog h LEFT JOIN FETCH h.file f WHERE " +
+    @Query(value = "SELECT h FROM ActivityLog h LEFT JOIN FETCH h.file f LEFT JOIN FETCH h.shortLink WHERE " +
             "(:startDate IS NULL OR h.eventDate >= :startDate) AND " +
             "(:endDate IS NULL OR h.eventDate <= :endDate) AND " +
             "h.eventType IN :eventTypes AND " +

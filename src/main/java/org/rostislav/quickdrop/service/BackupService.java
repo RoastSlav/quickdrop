@@ -2,12 +2,17 @@ package org.rostislav.quickdrop.service;
 
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.FlywayException;
+import org.flywaydb.core.api.MigrationState;
 import org.rostislav.quickdrop.model.EventType;
 import org.rostislav.quickdrop.util.AppPaths;
 import org.rostislav.quickdrop.util.CronExpressions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.MessageSource;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.scheduling.support.CronTrigger;
@@ -18,6 +23,7 @@ import javax.sql.DataSource;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -29,8 +35,11 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
 import java.util.stream.Stream;
 
@@ -54,6 +63,7 @@ public class BackupService {
     private final ApplicationSettingsService applicationSettingsService;
     private final AnalyticsService analyticsService;
     private final DataSource dataSource;
+    private final MessageSource messageSource;
     private final Path dbFile;
     private final Path backupDir;
     private final ThreadPoolTaskScheduler taskScheduler = new ThreadPoolTaskScheduler();
@@ -71,16 +81,19 @@ public class BackupService {
     }
 
     @Autowired
-    public BackupService(ApplicationSettingsService applicationSettingsService, AnalyticsService analyticsService, DataSource dataSource) {
-        this(applicationSettingsService, analyticsService, dataSource, Path.of("db", "quickdrop.db"), AppPaths.BACKUPS);
+    public BackupService(ApplicationSettingsService applicationSettingsService, AnalyticsService analyticsService,
+                         DataSource dataSource, MessageSource messageSource) {
+        this(applicationSettingsService, analyticsService, dataSource, messageSource,
+                Path.of("db", "quickdrop.db"), AppPaths.BACKUPS);
     }
 
     /** Lets tests redirect the db file and backup directory to a {@code @TempDir}. */
     BackupService(ApplicationSettingsService applicationSettingsService, AnalyticsService analyticsService,
-                 DataSource dataSource, Path dbFile, Path backupDir) {
+                  DataSource dataSource, MessageSource messageSource, Path dbFile, Path backupDir) {
         this.applicationSettingsService = applicationSettingsService;
         this.analyticsService = analyticsService;
         this.dataSource = dataSource;
+        this.messageSource = messageSource;
         this.dbFile = dbFile;
         this.backupDir = backupDir;
         taskScheduler.setPoolSize(1);
@@ -209,6 +222,11 @@ public class BackupService {
                 Files.deleteIfExists(target);
                 return new BackupResult(false, "Uploaded file failed integrity check");
             }
+            String problem = findSchemaProblem(target);
+            if (problem != null) {
+                Files.deleteIfExists(target);
+                return new BackupResult(false, problem);
+            }
 
             prune();
             logger.info("Database backup uploaded: {}", filename);
@@ -303,6 +321,22 @@ public class BackupService {
     }
 
     /**
+     * The file in the backup directory named {@code filename}, or {@code null}. The path comes from
+     * the directory listing, so the caller's text never becomes part of a JDBC URL.
+     */
+    private Path findListedBackup(String filename) {
+        try (Stream<Path> files = Files.list(backupDir.toAbsolutePath().normalize())) {
+            return files.filter(Files::isRegularFile)
+                    .filter(file -> file.getFileName().toString().equals(filename))
+                    .findFirst()
+                    .orElse(null);
+        } catch (IOException e) {
+            logger.warn("Could not list the backup directory", e);
+            return null;
+        }
+    }
+
+    /**
      * Validates {@code filename} and stages it to replace the live database. The actual file
      * swap happens on next startup, via {@link PendingRestoreApplier} — not here, since the
      * live connection pool has {@code dbFile} and its {@code -wal}/{@code -shm} sidecars open
@@ -313,23 +347,38 @@ public class BackupService {
      * @return a result describing success or the specific validation failure
      */
     public synchronized BackupResult restoreBackup(String filename) {
-        Path candidate = resolveConfined(filename);
-        if (candidate == null || !Files.isRegularFile(candidate)) {
+        Path candidate = findListedBackup(filename);
+        if (candidate == null) {
             return new BackupResult(false, "Backup not found: " + filename);
         }
 
         if (!looksLikeValidSqliteFile(candidate)) {
             return new BackupResult(false, "Backup file failed integrity check: " + filename);
         }
+        String problem = findSchemaProblem(candidate);
+        if (problem != null) {
+            return new BackupResult(false, problem);
+        }
 
         try {
-            Path pending = Path.of(dbFile + PendingRestoreApplier.PENDING_SUFFIX);
-            Files.copy(candidate, pending, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            stage(candidate);
             logger.info("Database restore staged from backup: {}", filename);
             return new BackupResult(true, filename);
         } catch (IOException e) {
             logger.error("Database restore staging failed", e);
             return new BackupResult(false, e.getMessage());
+        }
+    }
+
+    // Only a complete copy may carry the name that is applied at the next startup.
+    private void stage(Path candidate) throws IOException {
+        Path pending = Path.of(dbFile + PendingRestoreApplier.PENDING_SUFFIX);
+        Path partial = Path.of(pending + ".tmp");
+        try {
+            Files.copy(candidate, partial, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(partial, pending, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(partial);
         }
     }
 
@@ -343,6 +392,48 @@ public class BackupService {
             logger.warn("Backup file failed SQLite integrity check: {}", candidate.getFileName(), e);
             return false;
         }
+    }
+
+    /**
+     * A sound SQLite file can still be one the application cannot start on, which after a restore
+     * would leave no running instance to restore anything else from.
+     *
+     * @return a localized reason to refuse {@code candidate}, or {@code null} if it can be restored
+     */
+    private String findSchemaProblem(Path candidate) {
+        String jdbcUrl = "jdbc:sqlite:" + candidate.toAbsolutePath();
+        try {
+            if (!hasQuickDropTables(jdbcUrl)) {
+                return message("page.backup.error.notQuickDrop");
+            }
+            // Flyway itself starts on a schema newer than its scripts, so this has to be checked here.
+            boolean newer = Arrays.stream(Flyway.configure().dataSource(jdbcUrl, null, null).load().info().all())
+                    .anyMatch(migration -> migration.getState() == MigrationState.FUTURE_SUCCESS
+                            || migration.getState() == MigrationState.FUTURE_FAILED);
+            return newer ? message("page.backup.error.newerVersion") : null;
+        } catch (SQLException | FlywayException e) {
+            logger.warn("Could not read the schema of backup file: {}", candidate.getFileName(), e);
+            return message("page.backup.error.notQuickDrop");
+        }
+    }
+
+    private static boolean hasQuickDropTables(String jdbcUrl) throws SQLException {
+        Set<String> tables = new HashSet<>();
+        try (Connection connection = DriverManager.getConnection(jdbcUrl);
+             Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery("SELECT name FROM sqlite_master WHERE type = 'table'")) {
+            while (resultSet.next()) {
+                tables.add(resultSet.getString(1));
+            }
+        }
+        // Migration V31 renames the settings and uploads tables.
+        return tables.contains("flyway_schema_history")
+                && (tables.containsAll(List.of("app_settings", "upload"))
+                || tables.containsAll(List.of("application_settings_entity", "file_entity")));
+    }
+
+    private String message(String key) {
+        return messageSource.getMessage(key, null, LocaleContextHolder.getLocale());
     }
 
     /**

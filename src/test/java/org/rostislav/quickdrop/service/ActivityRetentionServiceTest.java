@@ -8,9 +8,11 @@ import org.rostislav.quickdrop.model.ApplicationSettingsViewModel;
 import org.rostislav.quickdrop.model.EventCategory;
 import org.rostislav.quickdrop.model.EventType;
 import org.rostislav.quickdrop.repository.ActivityLogRepository;
+import org.rostislav.quickdrop.support.StrictFakeWebDavServer;
 import org.rostislav.quickdrop.support.QuickdropIntegrationTest;
 import org.rostislav.quickdrop.storage.StorageBackend;
 import org.rostislav.quickdrop.storage.StorageService;
+import org.rostislav.quickdrop.storage.WebDavStorageService;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.io.ByteArrayOutputStream;
@@ -70,6 +72,11 @@ class ActivityRetentionServiceTest extends QuickdropIntegrationTest {
         }
 
         @Override
+        public void replace(String key, byte[] content) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public InputStream getInputStream(String key) {
             throw new UnsupportedOperationException();
         }
@@ -120,6 +127,23 @@ class ActivityRetentionServiceTest extends QuickdropIntegrationTest {
         ActivityLog entry = new ActivityLog(type, "10.0.0.1", "curl/8.0");
         entry.setEventDate(when);
         return activityLogRepository.save(entry);
+    }
+
+    @Test
+    void rowsArePurgedOnceTheArchiveIsCommittedToARemoteBackend() throws IOException {
+        enableRetention(EventCategory.ADMIN, 365);
+        Long expired = log(EventType.ADMIN_LOGIN, LocalDateTime.now().minusDays(400)).getId();
+
+        try (StrictFakeWebDavServer server = new StrictFakeWebDavServer()) {
+            StorageService webDav = new WebDavStorageService(
+                    () -> new WebDavStorageService.WebDavConfig(server.url(), "user", "secret", ""));
+            new ActivityRetentionService(applicationSettingsService, activityLogRepository, webDav, analyticsService)
+                    .runSweep();
+
+            assertEquals(1, server.keys().size());
+            assertTrue(server.keys().iterator().next().startsWith(ActivityRetentionService.ARCHIVE_KEY_PREFIX));
+        }
+        assertFalse(activityLogRepository.existsById(expired));
     }
 
     @Test

@@ -1,6 +1,7 @@
 package org.rostislav.quickdrop.service;
 
 import org.rostislav.quickdrop.util.Fnv1aHash;
+import org.rostislav.quickdrop.util.UrlCanonicalizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.restclient.RestTemplateBuilder;
@@ -55,7 +56,6 @@ import java.util.Map;
 public abstract class AbstractHashFeedProvider {
     private static final Logger logger = LoggerFactory.getLogger(AbstractHashFeedProvider.class);
     private static final long MAX_FEED_BYTES = 50L * 1024 * 1024;
-    private static final int MAX_SUFFIX_PROBES = 6;
 
     private final RestTemplate restTemplate;
     private final Path rawFeedFile;
@@ -134,25 +134,21 @@ public abstract class AbstractHashFeedProvider {
     }
 
     /**
-     * Walks a lowercase hostname from most-specific to its parent domains (bounded at
-     * {@value #MAX_SUFFIX_PROBES} probes), stopping before a bare TLD like {@code "com"}.
-     * Shared by domain-blocklist providers ({@link PhishingArmyProvider}, {@link NetApiProvider}).
+     * Walks a hostname, in canonical form, from most-specific to its parent domains, stopping before a
+     * bare TLD like {@code "com"}. Every parent is probed, so extra labels cannot push a listed domain
+     * out of reach. Shared by domain-blocklist providers ({@link PhishingArmyProvider},
+     * {@link NetApiProvider}).
      */
     protected static List<String> suffixCandidates(String host) {
         List<String> candidates = new ArrayList<>();
-        String current = host;
-        while (candidates.size() < MAX_SUFFIX_PROBES) {
+        String current = UrlCanonicalizer.host(host);
+        candidates.add(current);
+        int dot = current.indexOf('.');
+        // With a single dot left, the next parent would be the bare TLD.
+        while (dot >= 0 && dot != current.lastIndexOf('.')) {
+            current = current.substring(dot + 1);
             candidates.add(current);
-            int dot = current.indexOf('.');
-            if (dot < 0) {
-                break;
-            }
-            String rest = current.substring(dot + 1);
-            if (!rest.contains(".")) {
-                // rest is a bare TLD (e.g. "com") -- never probe that on its own.
-                break;
-            }
-            current = rest;
+            dot = current.indexOf('.');
         }
         return candidates;
     }

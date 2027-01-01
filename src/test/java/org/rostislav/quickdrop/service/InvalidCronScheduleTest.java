@@ -54,7 +54,7 @@ class InvalidCronScheduleTest {
 
     @Test
     void backupsStillRun(@TempDir Path dir) {
-        BackupService service = new BackupService(null, null, null, dir.resolve("quickdrop.db"), dir);
+        BackupService service = new BackupService(null, null, null, null, dir.resolve("quickdrop.db"), dir);
 
         service.updateSchedule(FIVE_FIELDS, true);
 

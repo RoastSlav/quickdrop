@@ -18,6 +18,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.scheduling.support.CronTrigger;
 import org.springframework.stereotype.Service;
 
+import java.io.UncheckedIOException;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -139,8 +140,8 @@ public class ScheduleService {
      * Deletes uploads (files and pastes) that have exceeded the configured maximum lifetime.
      *
      * <p>Only uploads with {@code keepIndefinitely = false} and an {@code uploadDate}
-     * strictly before {@code today - maxFileLifeTime} are eligible. Uploads whose
-     * physical file cannot be removed from the filesystem are not soft-deleted.
+     * strictly before {@code today - maxFileLifeTime} are eligible. Each one is deleted on
+     * its own, and one whose bytes cannot be removed from storage stays live.
      *
      * @param maxFileLifeTime maximum upload age in days
      */
@@ -154,24 +155,21 @@ public class ScheduleService {
             return;
         }
 
-        List<Long> deletedIds = new ArrayList<>();
+        int deleted = 0;
         for (Upload file : filesForDeletion) {
-            logger.info("Attempting filesystem delete for file: {}", file);
-            boolean deleted = fileLifecycleService.deleteFileFromFileSystem(file.uuid);
-            if (deleted) {
-                deletedIds.add(file.id);
-            } else {
-                logger.error("Failed to delete file from filesystem: {}", file);
+            logger.info("Attempting to delete expired upload: {}", file);
+            try {
+                if (fileLifecycleService.deleteFileFromDatabaseAndFileSystem(file.uuid, null, null)) {
+                    deleted++;
+                } else {
+                    logger.error("Failed to delete expired upload: {}", file);
+                }
+            } catch (RuntimeException e) {
+                logger.error("Failed to delete expired upload: {}", file, e);
             }
         }
-
-        if (!deletedIds.isEmpty()) {
-            // Delegate DB work to the helper so the operation runs inside a real transaction.
-            scheduleTransactionHelper.deleteFilesAndHistory(deletedIds);
-            logger.info("Deleted {} files (threshold date: {})", deletedIds.size(), thresholdDate);
-        } else {
-            logger.warn("No database soft-deletions performed; all filesystem deletions failed or nothing matched");
-        }
+        logger.info("Deleted {} of {} expired files (threshold date: {})",
+                deleted, filesForDeletion.size(), thresholdDate);
     }
 
     /**
@@ -183,24 +181,37 @@ public class ScheduleService {
      * <p>Only non-deleted records are scanned; uploads that were already soft-deleted
      * legitimately have no file on disk and are skipped.
      *
+     * <p>Nothing is removed when the backend is unreachable or a check fails. No record is
+     * removed when more than half of the files are missing, which points at a detached
+     * volume or a wrong storage setting rather than at individually removed files.
+     *
      * <p>Runs daily at 03:00.
      */
     @Scheduled(cron = "0 0 3 * * *")
     public void cleanDatabaseFromDeletedFiles() {
         logger.info("Cleaning database from deleted files");
+        if (!storageService.isReachable()) {
+            logger.warn("Storage backend is unreachable, skipping the missing-file cleanup");
+            return;
+        }
 
         List<String> uuidsToRemove = new ArrayList<>();
         int page = 0;
         final int BATCH_SIZE = 100;
         Page<Upload> batch;
-        do {
-            batch = uploadRepository.findAllNotDeleted(PageRequest.of(page++, BATCH_SIZE));
-            for (Upload file : batch) {
-                if (!fileQueryService.fileExistsInFileSystem(file.uuid)) {
-                    uuidsToRemove.add(file.uuid);
+        try {
+            do {
+                batch = uploadRepository.findAllNotDeleted(PageRequest.of(page++, BATCH_SIZE));
+                for (Upload file : batch) {
+                    if (!fileQueryService.fileExistsInFileSystem(file.uuid)) {
+                        uuidsToRemove.add(file.uuid);
+                    }
                 }
-            }
-        } while (batch.hasNext());
+            } while (batch.hasNext());
+        } catch (UncheckedIOException e) {
+            logger.error("Storage check failed, aborting the missing-file cleanup", e);
+            return;
+        }
 
         storageService.listKeySuffix("-decrypted").forEach(key -> {
             String uuid = key.replace("-decrypted", "");
@@ -218,7 +229,12 @@ public class ScheduleService {
             );
         });
 
-        if (!uuidsToRemove.isEmpty()) {
+        long scanned = batch.getTotalElements();
+        if (uuidsToRemove.size() * 2L > scanned) {
+            logger.error("{} of {} uploads have no file in storage, keeping all records. Check that the storage "
+                    + "volume is mounted and that the storage path and backend are correct.",
+                    uuidsToRemove.size(), scanned);
+        } else if (!uuidsToRemove.isEmpty()) {
             // Delegate to the helper so each removeFileFromDatabase call is wrapped in a transaction.
             scheduleTransactionHelper.softDeleteByUuids(uuidsToRemove);
             logger.info("Removed {} database records for missing files", uuidsToRemove.size());
@@ -230,18 +246,16 @@ public class ScheduleService {
      * expiry date or exhausted their use allowance. Upload-share links also have their
      * associated re-encrypted sidecars removed. Runs daily at 03:30.
      *
-     * <p>DB rows are deleted first (inside a transaction via the helper) so that a
-     * crash after the DB delete but before any sidecar cleanup leaves orphaned sidecars
-     * rather than dangling token records — orphaned sidecars are cleaned up by the
-     * daily {@link #cleanDatabaseFromDeletedFiles()} scan.
+     * <p>DB rows are deleted and committed first, so that a failure before the sidecar
+     * cleanup leaves an unreferenced sidecar rather than a link without one.
      */
     @Scheduled(cron = "0 30 3 * * *")
     public void cleanShortLinks() {
         logger.info("Cleaning invalid short links");
         List<UploadShareLink> expiredShareLinks = shortLinkRepository.getShareTokenEntitiesForDeletion(LocalDate.now());
         if (!expiredShareLinks.isEmpty()) {
-            expiredShareLinks.forEach(token -> fileDownloadService.deleteShareSidecar(token));
             scheduleTransactionHelper.deleteExpiredShareTokens(expiredShareLinks);
+            expiredShareLinks.forEach(fileDownloadService::deleteShareSidecar);
             logger.info("Deleted {} invalid upload-share links", expiredShareLinks.size());
         } else {
             logger.debug("No invalid upload-share links found");

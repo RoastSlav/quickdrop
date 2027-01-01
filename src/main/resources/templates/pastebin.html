@@ -6,6 +6,7 @@
         <link href="https://cdn.jsdelivr.net/npm/easymde/dist/easymde.min.css" rel="stylesheet"/>
         <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
         <script src="/js/dompurify.min.js"></script>
+        <script src="/js/markdown.js"></script>
     </th:block>
 </head>
 <body>
@@ -16,6 +17,7 @@
     <form class="paste-form" id="pasteForm" method="post" th:action="${pasteFormAction}"
           x-data="{ options: false }">
         <input th:name="${_csrf.parameterName}" th:value="${_csrf.token}" type="hidden"/>
+        <input th:if="${isEditMode}" name="version" th:value="${pasteVersion}" type="hidden"/>
 
         <div class="paste-bar">
             <label class="sr-only" for="pasteTitle" th:text="#{page.paste.field.title}">Title</label>
@@ -151,7 +153,7 @@
                     <span th:text="#{alert.pastesUnavailable}">Pastes are temporarily unavailable.</span>
         </div>
 
-        <div class="editor-wrapper paste-editor">
+        <div class="editor-wrapper paste-editor" hx-disable>
                 <div class="custom-editor-toolbar" id="customEditorToolbar">
                     <button data-action="bold" type="button"
                             th:aria-label="#{page.paste.toolbar.bold}" th:title="#{page.paste.toolbar.bold}">
@@ -277,18 +279,10 @@
 <script src="https://cdn.jsdelivr.net/npm/easymde/dist/easymde.min.js"></script>
 <script th:inline="javascript">
     const emptyPasteMessage = /*[[#{page.paste.content.empty}]]*/ "Paste content cannot be empty.";
-    const markedApi = window.marked;
-    const markdownRuntimeAvailable = !!markedApi && typeof markedApi.setOptions === "function" && typeof markedApi.parse === "function";
-    if (markdownRuntimeAvailable) markedApi.setOptions({gfm: true, breaks: true});
-
-    function renderMarkdownLikePasteView(plainText) {
-        if (markdownRuntimeAvailable) {
-            try {
-                return markedApi.parse(plainText);
-            } catch (_) {
-            }
-        }
-        return this.parent.markdown(plainText);
+    // Also used by EasyMDE's own preview shortcuts, which assign the result to innerHTML.
+    function renderPreviewHtml(plainText) {
+        return window.QDMarkdown?.render(plainText)
+            ?? `<pre class="whitespace-pre-wrap break-words">${escapeHtml(plainText)}</pre>`;
     }
 
     const editor = new EasyMDE({
@@ -297,7 +291,7 @@
         autoDownloadFontAwesome: false,
         status: ["lines", "words", "cursor"],
         toolbar: false,
-        previewRender: renderMarkdownLikePasteView,
+        previewRender: renderPreviewHtml,
     });
 
     const lineNumbersToggle = document.getElementById("lineNumbersToggle");
@@ -321,21 +315,7 @@
     }
 
     function renderPreviewContent() {
-        if (!manualPreviewPane) return;
-        const txt = editor.value();
-        if (markdownRuntimeAvailable) {
-            try {
-                const rawHtml = markedApi.parse(txt);
-                if (typeof DOMPurify !== 'undefined') {
-                    manualPreviewPane.innerHTML = DOMPurify.sanitize(rawHtml);
-                } else {
-                    manualPreviewPane.textContent = txt; // Plain text fallback — safe but unformatted
-                }
-                return;
-            } catch (_) {
-            }
-        }
-        manualPreviewPane.innerHTML = `<pre class="whitespace-pre-wrap break-words">${escapeHtml(txt)}</pre>`;
+        if (manualPreviewPane) manualPreviewPane.innerHTML = renderPreviewHtml(editor.value());
     }
 
     function syncPreviewButtonState() {

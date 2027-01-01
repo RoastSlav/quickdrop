@@ -1,7 +1,9 @@
 package org.rostislav.quickdrop.controller;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
+import org.rostislav.quickdrop.config.AppPasswordLogin;
 import org.rostislav.quickdrop.entity.*;
 import org.rostislav.quickdrop.model.*;
 import org.rostislav.quickdrop.service.*;
@@ -13,6 +15,7 @@ import org.springframework.context.MessageSource;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -234,7 +237,8 @@ public class AdminViewController {
                                @RequestParam(value = "appLogo", required = false) MultipartFile appLogo,
                                @RequestParam(value = "clearLogo", required = false, defaultValue = "false") boolean clearLogo,
                                @RequestParam(value = "adminPassword", required = false) String adminPassword,
-                               HttpServletRequest request) {
+                               HttpServletRequest request,
+                               HttpServletResponse response) {
         String validationError = applySettingsPreprocessing(settings, request);
         if (validationError != null) {
             return "redirect:settings?error=" + validationError;
@@ -248,6 +252,7 @@ public class AdminViewController {
         if (adminPassword != null && !adminPassword.isBlank()) {
             applicationSettingsService.setAdminPassword(adminPassword);
         }
+        endOtherLoginsOnPasswordChange(settings.getAppPassword(), adminPassword, request, response);
         RequesterInfo info = FileUtils.getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
         analyticsService.logEvent(EventType.ADMIN_SETTINGS_CHANGE, info.ipAddress(), info.userAgent());
         return "redirect:settings";
@@ -260,7 +265,8 @@ public class AdminViewController {
                                                   @RequestParam(value = "clearLogo", required = false, defaultValue = "false") boolean clearLogo,
                                                   @RequestParam(value = "adminPassword", required = false) String adminPassword,
                                                   HttpServletRequest request,
-                                                  Locale locale) {
+                                                  Locale locale,
+                                                  HttpServletResponse response) {
         String validationError = applySettingsPreprocessing(settings, request);
         if (validationError != null) {
             return ResponseEntity.badRequest().contentType(PLAIN_TEXT_UTF8)
@@ -276,9 +282,23 @@ public class AdminViewController {
         if (adminPassword != null && !adminPassword.isBlank()) {
             applicationSettingsService.setAdminPassword(adminPassword);
         }
+        endOtherLoginsOnPasswordChange(settings.getAppPassword(), adminPassword, request, response);
         RequesterInfo info = FileUtils.getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
         analyticsService.logEvent(EventType.ADMIN_SETTINGS_CHANGE, info.ipAddress(), info.userAgent());
         return ResponseEntity.ok("Settings saved");
+    }
+
+    /** Other logins end when either password changes; the caller making the change stays signed in. */
+    private void endOtherLoginsOnPasswordChange(String appPassword, String adminPassword,
+                                                HttpServletRequest request, HttpServletResponse response) {
+        boolean appPasswordChanged = appPassword != null && !appPassword.isEmpty();
+        boolean adminPasswordChanged = adminPassword != null && !adminPassword.isBlank();
+        if (appPasswordChanged) {
+            AppPasswordLogin.renew(applicationSettingsService.getAppPasswordHash(), request, response);
+        }
+        if (appPasswordChanged || adminPasswordChanged) {
+            sessionService.revokeOtherAdminTokens(request);
+        }
     }
 
     /**
@@ -415,6 +435,7 @@ public class AdminViewController {
 
         if (BCrypt.checkpw(password, adminPasswordHash)) {
             String adminAccessToken = sessionService.addAdminToken(UUID.randomUUID().toString());
+            SessionService.rotateSessionId(request);
             HttpSession session = request.getSession();
             session.setAttribute(SessionService.ADMIN_SESSION_TOKEN_ATTR, adminAccessToken);
             session.setAttribute("admin-ip", info.ipAddress());
@@ -434,8 +455,10 @@ public class AdminViewController {
 
     @PostMapping("/logout")
     public String logout(HttpServletRequest request) {
-        RequesterInfo info = FileUtils.getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
-        analyticsService.logEvent(EventType.ADMIN_LOGOUT, info.ipAddress(), info.userAgent());
+        if (sessionService.hasValidAdminSession(request)) {
+            RequesterInfo info = FileUtils.getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
+            analyticsService.logEvent(EventType.ADMIN_LOGOUT, info.ipAddress(), info.userAgent());
+        }
         sessionService.invalidateAdminSession(request);
         HttpSession session = request.getSession(false);
         if (session != null) {
@@ -676,7 +699,8 @@ public class AdminViewController {
         };
 
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename(filename, java.nio.charset.StandardCharsets.UTF_8).build().toString())
                 .contentType(new MediaType("text", "csv", java.nio.charset.StandardCharsets.UTF_8))
                 .body(body);
     }

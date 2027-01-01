@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 import java.util.Vector;
 import java.util.function.Supplier;
 
@@ -76,8 +77,9 @@ public class SftpStorageService implements StorageService {
 
     @Override
     public InputStream getInputStream(String key) throws IOException {
+        Session session = null;
         try {
-            Session s = createSession();
+            Session s = session = createSession();
             ChannelSftp ch = (ChannelSftp) s.openChannel("sftp");
             ch.connect(10_000);
             InputStream raw = ch.get(remotePath(key));
@@ -94,6 +96,8 @@ public class SftpStorageService implements StorageService {
                 }
             };
         } catch (Exception e) {
+            // Disconnecting the session also closes its channels.
+            if (session != null) session.disconnect();
             throw new IOException("SFTP read failed for " + key, e);
         }
     }
@@ -101,20 +105,8 @@ public class SftpStorageService implements StorageService {
     @Override
     public OutputStream getOutputStream(String key) throws IOException {
         try {
-            Path tmp = Files.createTempFile("qd-sftp-", ".tmp");
-            OutputStream base = Files.newOutputStream(tmp);
-            return new FilterOutputStream(base) {
-                @Override
-                public void close() throws IOException {
-                    super.close();
-                    try {
-                        uploadFromFile(key, tmp);
-                    } finally {
-                        Files.deleteIfExists(tmp);
-                    }
-                }
-            };
-        } catch (Exception e) {
+            return UploadOnCloseOutputStream.create("qd-sftp-", tmp -> uploadFromFile(key, tmp));
+        } catch (IOException e) {
             throw new IOException("SFTP write setup failed for " + key, e);
         }
     }
@@ -135,6 +127,57 @@ public class SftpStorageService implements StorageService {
         } finally {
             if (ch != null) try { ch.disconnect(); } catch (Exception ignored) {}
             if (s != null) try { s.disconnect(); } catch (Exception ignored) {}
+        }
+    }
+
+    @Override
+    public void replace(String key, byte[] content) throws IOException {
+        String target = remotePath(key);
+        String temp = target + "." + UUID.randomUUID() + ".tmp";
+        Session s = null;
+        ChannelSftp ch = null;
+        try {
+            s = createSession();
+            ch = (ChannelSftp) s.openChannel("sftp");
+            ch.connect(10_000);
+            ensureParentDirs(ch, target);
+            try {
+                ch.put(new ByteArrayInputStream(content), temp);
+                renameOver(ch, temp, target);
+            } catch (SftpException e) {
+                try {
+                    ch.rm(temp);
+                } catch (SftpException cleanup) {
+                    logger.debug("No temporary SFTP file to remove for {}", key);
+                }
+                throw e;
+            }
+        } catch (Exception e) {
+            throw new IOException("SFTP replace failed for " + key, e);
+        } finally {
+            if (ch != null) try { ch.disconnect(); } catch (Exception ignored) {}
+            if (s != null) try { s.disconnect(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void renameOver(ChannelSftp ch, String from, String to) throws SftpException {
+        try {
+            ch.rename(from, to);
+        } catch (SftpException refused) {
+            // Without the posix-rename extension a server will not rename onto an existing file.
+            String aside = from + ".old";
+            ch.rename(to, aside);
+            try {
+                ch.rename(from, to);
+            } catch (SftpException e) {
+                ch.rename(aside, to);
+                throw e;
+            }
+            try {
+                ch.rm(aside);
+            } catch (SftpException leftover) {
+                logger.warn("Could not remove replaced SFTP file {}: {}", aside, leftover.getMessage());
+            }
         }
     }
 
@@ -165,11 +208,12 @@ public class SftpStorageService implements StorageService {
                 ch.lstat(remotePath(key));
                 return true;
             } catch (SftpException e) {
-                return e.id != ChannelSftp.SSH_FX_NO_SUCH_FILE;
+                if (e.id != ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e;
+                ch.stat(remotePath("")); // throws if the base directory itself is missing
+                return false;
             }
         } catch (Exception e) {
-            logger.warn("SFTP exists check failed for {}: {}", key, e.getMessage());
-            return false;
+            throw new UncheckedIOException(new IOException("SFTP exists check failed for " + key, e));
         } finally {
             if (ch != null) try { ch.disconnect(); } catch (Exception ignored) {}
             if (s != null) try { s.disconnect(); } catch (Exception ignored) {}

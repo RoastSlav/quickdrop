@@ -112,7 +112,7 @@ class PasteServiceTest extends QuickdropIntegrationTest {
     void updatePasteOverwritesContentAndLogsEdit() throws Exception {
         Upload saved = pasteService.createPaste("Draft", "v1", "text", false, null, false, false, new MockHttpServletRequest());
 
-        Paste updated = pasteService.updatePaste(saved.uuid, "Final", "v2", "text", false, false, null, new MockHttpServletRequest());
+        Paste updated = pasteService.updatePaste(saved.uuid, "Final", "v2", "text", false, false, null, 0, new MockHttpServletRequest());
 
         assertNotNull(updated);
         assertEquals("v2", pasteService.getPasteContent(saved.uuid, new MockHttpServletRequest()));
@@ -123,7 +123,7 @@ class PasteServiceTest extends QuickdropIntegrationTest {
     void updatePasteReturnsNullForImmutablePaste() throws Exception {
         Upload saved = pasteService.createPaste("Locked", "original", "text", false, null, true, false, new MockHttpServletRequest());
 
-        Paste result = pasteService.updatePaste(saved.uuid, "New Title", "changed", "text", false, false, null, new MockHttpServletRequest());
+        Paste result = pasteService.updatePaste(saved.uuid, "New Title", "changed", "text", false, false, null, 0, new MockHttpServletRequest());
 
         assertNull(result);
         assertEquals("original", pasteService.getPasteContent(saved.uuid, new MockHttpServletRequest()));
@@ -138,7 +138,7 @@ class PasteServiceTest extends QuickdropIntegrationTest {
         fileRepository.save(file);
 
         assertDoesNotThrow(() -> {
-            Paste result = pasteService.updatePaste(file.uuid, "t", "c", "text", false, false, null, new MockHttpServletRequest());
+            Paste result = pasteService.updatePaste(file.uuid, "t", "c", "text", false, false, null, 0, new MockHttpServletRequest());
             assertNull(result);
         });
     }
@@ -147,11 +147,11 @@ class PasteServiceTest extends QuickdropIntegrationTest {
     void updatePasteSetImmutableRatchetsPermanently() throws Exception {
         Upload saved = pasteService.createPaste("Ratchet", "v1", "text", false, null, false, false, new MockHttpServletRequest());
 
-        Paste firstEdit = pasteService.updatePaste(saved.uuid, "Ratchet", "v2", "text", false, true, null, new MockHttpServletRequest());
+        Paste firstEdit = pasteService.updatePaste(saved.uuid, "Ratchet", "v2", "text", false, true, null, 0, new MockHttpServletRequest());
         assertNotNull(firstEdit);
         assertTrue(firstEdit.immutable);
 
-        Paste secondEdit = pasteService.updatePaste(saved.uuid, "Ratchet", "v3", "text", false, false, null, new MockHttpServletRequest());
+        Paste secondEdit = pasteService.updatePaste(saved.uuid, "Ratchet", "v3", "text", false, false, null, 1, new MockHttpServletRequest());
         assertNull(secondEdit, "once ratcheted immutable, no further edits may succeed");
         assertEquals("v2", pasteService.getPasteContent(saved.uuid, new MockHttpServletRequest()));
     }
@@ -161,7 +161,7 @@ class PasteServiceTest extends QuickdropIntegrationTest {
         Upload saved = pasteService.createPaste("Secret", "hidden", "text", false, "pw", false, false, new MockHttpServletRequest());
 
         assertThrows(IllegalArgumentException.class, () ->
-                pasteService.updatePaste(saved.uuid, "Secret", "new content", "text", false, false, null, new MockHttpServletRequest()));
+                pasteService.updatePaste(saved.uuid, "Secret", "new content", "text", false, false, null, 0, new MockHttpServletRequest()));
     }
 
     /**
@@ -174,7 +174,7 @@ class PasteServiceTest extends QuickdropIntegrationTest {
     void updatePasteOnEncryptedPasteWithValidSessionSucceeds() throws Exception {
         Upload saved = pasteService.createPaste("Secret", "hidden", "text", false, "pw", false, false, new MockHttpServletRequest());
 
-        Paste updated = pasteService.updatePaste(saved.uuid, "Secret", "new content", "text", false, false, null,
+        Paste updated = pasteService.updatePaste(saved.uuid, "Secret", "new content", "text", false, false, null, 0,
                 requestWithFileSession("pw", saved.uuid));
 
         assertNotNull(updated);
@@ -192,7 +192,7 @@ class PasteServiceTest extends QuickdropIntegrationTest {
         Upload saved = pasteService.createPaste("Note", "hello", "text", false, null, false, false, new MockHttpServletRequest());
         assertFalse(((Paste) saved).encrypted);
 
-        Paste updated = pasteService.updatePaste(saved.uuid, "Note", "hello", "text", false, false, "new-pw",
+        Paste updated = pasteService.updatePaste(saved.uuid, "Note", "hello", "text", false, false, "new-pw", 0,
                 new MockHttpServletRequest());
 
         assertNotNull(updated);
@@ -205,7 +205,7 @@ class PasteServiceTest extends QuickdropIntegrationTest {
     void updatePasteCanChangeExistingPasswordToANewOne() throws Exception {
         Upload saved = pasteService.createPaste("Secret", "hidden", "text", false, "old-pw", false, false, new MockHttpServletRequest());
 
-        Paste updated = pasteService.updatePaste(saved.uuid, "Secret", "hidden", "text", false, false, "new-pw",
+        Paste updated = pasteService.updatePaste(saved.uuid, "Secret", "hidden", "text", false, false, "new-pw", 0,
                 requestWithFileSession("old-pw", saved.uuid));
 
         assertNotNull(updated);

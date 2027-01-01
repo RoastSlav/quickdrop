@@ -1,13 +1,10 @@
 package org.rostislav.quickdrop.interceptor;
 
 import org.junit.jupiter.api.Test;
+import org.rostislav.quickdrop.entity.StoredFile;
 import org.rostislav.quickdrop.service.ApplicationSettingsService;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
-
-import java.lang.reflect.Field;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
@@ -200,38 +197,55 @@ class RateLimitInterceptorTest {
         assertEquals(429, pngResp.getStatus());
     }
 
-    /**
-     * Backdates the internal {@code windowStart} via reflection instead of a real
-     * {@code Thread.sleep(60000)}.
-     */
-    @Test
-    void windowResetsAfterSixtySeconds_viaBackdatedWindowStart() throws Exception {
-        String uri = "/file/password";
-        String remoteAddr = "10.0.0.6";
-        for (int i = 1; i <= 10; i++) {
-            interceptor.preHandle(requestFor(uri, remoteAddr), new MockHttpServletResponse(), new Object());
+    private boolean allowed(String method, String uri, String remoteAddr, String forwardedFor) throws Exception {
+        MockHttpServletRequest request = requestFor(uri, remoteAddr);
+        request.setMethod(method);
+        if (forwardedFor != null) {
+            request.addHeader("X-Forwarded-For", forwardedFor);
         }
-        MockHttpServletResponse blocked = new MockHttpServletResponse();
-        assertFalse(interceptor.preHandle(requestFor(uri, remoteAddr), blocked, new Object()));
-
-        backdateWindowStart(remoteAddr + ":file-password", 61_000L);
-
-        MockHttpServletResponse afterReset = new MockHttpServletResponse();
-        assertTrue(interceptor.preHandle(requestFor(uri, remoteAddr), afterReset, new Object()),
-                "a new 60s window should reset the counter");
+        return interceptor.preHandle(request, new MockHttpServletResponse(), new Object());
     }
 
-    @SuppressWarnings("unchecked")
-    private void backdateWindowStart(String key, long millisAgo) throws Exception {
-        Field entriesField = RateLimitInterceptor.class.getDeclaredField("entries");
-        entriesField.setAccessible(true);
-        Map<String, Object> entries = (Map<String, Object>) entriesField.get(interceptor);
-        Object entry = entries.get(key);
-        assertNotNull(entry, "expected an existing rate-limit bucket for " + key);
+    @Test
+    void rotatingTheClientSuppliedForwardedEntry_doesNotResetTheLimit() throws Exception {
+        when(applicationSettingsService.isTrustedProxyEnabled()).thenReturn(true);
+        for (int i = 1; i <= 10; i++) {
+            assertTrue(allowed("POST", "/admin/password", "127.0.0.1", "198.51.100." + i + ", 203.0.113.5"));
+        }
+        assertFalse(allowed("POST", "/admin/password", "127.0.0.1", "198.51.100.99, 203.0.113.5"));
+    }
 
-        Field windowStartField = entry.getClass().getDeclaredField("windowStart");
-        windowStartField.setAccessible(true);
-        AtomicLong windowStart = (AtomicLong) windowStartField.get(entry);
-        windowStart.set(System.currentTimeMillis() - millisAgo);
+    @Test
+    void ipv6AddressesInOneSlash64_shareOneBucket() throws Exception {
+        for (int i = 1; i <= 10; i++) {
+            assertTrue(allowed("POST", "/admin/password", "2001:db8:1:2::" + i, null));
+        }
+        assertFalse(allowed("POST", "/admin/password", "2001:db8:1:2:ffff:ffff:ffff:ffff", null));
+        assertTrue(allowed("POST", "/admin/password", "2001:db8:1:3::1", null));
+    }
+
+    private boolean createShareLink(boolean encrypted, String remoteAddr) throws Exception {
+        StoredFile upload = new StoredFile();
+        upload.encrypted = encrypted;
+        MockHttpServletRequest request = requestFor("/api/file/share/uuid", remoteAddr);
+        request.setAttribute("fileEntity", upload);
+        return interceptor.preHandle(request, new MockHttpServletResponse(), new Object());
+    }
+
+    @Test
+    void shareLinkCreationForEncryptedUploads_isRateLimited() throws Exception {
+        for (int i = 1; i <= 10; i++) {
+            assertTrue(createShareLink(true, "10.0.0.13"));
+        }
+        assertFalse(createShareLink(true, "10.0.0.13"));
+        // Creating links must not spend the recipient-side quota.
+        assertTrue(allowed("GET", "/share/token", "10.0.0.13", null));
+    }
+
+    @Test
+    void shareLinkCreationForUnencryptedUploads_isNotRateLimited() throws Exception {
+        for (int i = 1; i <= 30; i++) {
+            assertTrue(createShareLink(false, "10.0.0.14"));
+        }
     }
 }

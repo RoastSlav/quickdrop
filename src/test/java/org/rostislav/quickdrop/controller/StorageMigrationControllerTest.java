@@ -3,6 +3,7 @@ package org.rostislav.quickdrop.controller;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpSession;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -32,6 +33,13 @@ class StorageMigrationControllerTest extends ControllerTestSupport {
     // POST /admin/storage-migration/start
 
     @Test
+    void migrationPage_explainsWhySameSourceAndDestinationCannotStart() throws Exception {
+        MockHttpSession session = adminSession();
+        mockMvc.perform(get("/admin/storage-migration").session(session))
+                .andExpect(content().string(containsString("id=\"sameBackendHint\"")));
+    }
+
+    @Test
     void startMigration_sameSourceAndDest_rejectedAndRedirects() throws Exception {
         MockHttpSession session = adminSession();
         mockMvc.perform(post("/admin/storage-migration/start").session(session).with(csrf())
@@ -39,6 +47,9 @@ class StorageMigrationControllerTest extends ControllerTestSupport {
                         .param("dest", "LOCAL"))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/admin/storage-migration"));
+
+        mockMvc.perform(get("/admin/api/migration-status").session(session))
+                .andExpect(jsonPath("$.status").value("IDLE"));
     }
 
     @Test

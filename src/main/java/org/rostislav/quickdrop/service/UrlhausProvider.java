@@ -1,6 +1,7 @@
 package org.rostislav.quickdrop.service;
 
 import org.rostislav.quickdrop.util.Fnv1aHash;
+import org.rostislav.quickdrop.util.UrlCanonicalizer;
 import org.rostislav.quickdrop.util.AppPaths;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.restclient.RestTemplateBuilder;
@@ -10,7 +11,6 @@ import org.springframework.web.util.UriUtils;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.Locale;
 
 /**
  * URL-blocklist reputation check backed by <a href="https://urlhaus.abuse.ch/">URLhaus</a>
@@ -19,8 +19,9 @@ import java.util.Locale;
  * from {@code auth.abuse.ch}; fair-use, non-commercial licence. Ships disabled; see
  * {@link ApplicationSettingsService#acceptReputationProviderTerms}.
  *
- * <p><strong>Exact URL match only, deliberately not host match.</strong> URLhaus entries
- * frequently sit on legitimate-but-compromised hosts (a hacked WordPress site serving malware
+ * <p><strong>Exact URL match only, deliberately not host match.</strong> Both sides are compared in
+ * {@link UrlCanonicalizer#url} form, and an entry without a query also matches the URL with one.
+ * URLhaus entries frequently sit on legitimate-but-compromised hosts (a hacked WordPress site serving malware
  * from one path, say) — matching by host would block every other, innocent page on that same
  * domain. Matching the exact reported URL avoids that false-positive class at the cost of
  * missing other malicious paths on the same compromised host, which is the right trade-off for
@@ -100,7 +101,7 @@ public class UrlhausProvider extends AbstractHashFeedProvider implements Reputat
             return null;
         }
         String url = extractUrlColumn(trimmed);
-        return url == null ? null : canonicalize(url);
+        return url == null ? null : UrlCanonicalizer.url(url);
     }
 
     /**
@@ -124,17 +125,18 @@ public class UrlhausProvider extends AbstractHashFeedProvider implements Reputat
         return url.isBlank() ? null : url;
     }
 
-    private static String canonicalize(String url) {
-        String trimmed = url.strip().toLowerCase(Locale.ROOT);
-        return trimmed.endsWith("/") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
-    }
-
     @Override
     public boolean isMalicious(URI uri) throws ReputationCheckException {
         if (!isLoaded()) {
             throw new ReputationCheckException("URLhaus feed has not loaded yet");
         }
-        String candidate = canonicalize(uri.toString());
+        String candidate = UrlCanonicalizer.url(uri.toString());
+        int query = candidate.indexOf('?');
+        // An entry listed without a query covers the same URL with any query added.
+        return isListed(candidate) || (query >= 0 && isListed(candidate.substring(0, query)));
+    }
+
+    private boolean isListed(String candidate) {
         return tier1Contains(Fnv1aHash.hash64(candidate)) && tier2Confirm(candidate);
     }
 }

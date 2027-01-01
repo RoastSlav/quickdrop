@@ -24,7 +24,7 @@ public class UploadRequest {
     public int totalChunks;
 
     /**
-     * File size in bytes as declared by the client (not verified server-side).
+     * File size in bytes. The merge replaces it with the number of bytes received before saving.
      */
     public Long fileSize;
 

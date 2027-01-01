@@ -90,6 +90,14 @@ abstract class StorageServiceContractTest {
     }
 
     @Test
+    void replaceOverwritesWithoutLeavingOtherKeysBehind() throws IOException {
+        store("replace-key", "first version, quite a bit longer than the second");
+        storageService().replace("replace-key", bytesOf("v2"));
+        assertEquals("v2", readAll("replace-key"));
+        assertEquals(java.util.List.of(), storageService().listKeySuffix(".tmp"));
+    }
+
+    @Test
     void listKeySuffixFindsOnlyMatchingKeys() throws IOException {
         store("alpha-decrypted", "a");
         store("beta-decrypted", "b");

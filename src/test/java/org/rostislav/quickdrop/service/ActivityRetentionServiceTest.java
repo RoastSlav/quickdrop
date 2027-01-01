@@ -8,7 +8,7 @@ import org.rostislav.quickdrop.model.ApplicationSettingsViewModel;
 import org.rostislav.quickdrop.model.EventCategory;
 import org.rostislav.quickdrop.model.EventType;
 import org.rostislav.quickdrop.repository.ActivityLogRepository;
-import org.rostislav.quickdrop.support.FakeWebDavServer;
+import org.rostislav.quickdrop.support.StrictFakeWebDavServer;
 import org.rostislav.quickdrop.support.QuickdropIntegrationTest;
 import org.rostislav.quickdrop.storage.StorageBackend;
 import org.rostislav.quickdrop.storage.StorageService;
@@ -72,6 +72,11 @@ class ActivityRetentionServiceTest extends QuickdropIntegrationTest {
         }
 
         @Override
+        public void replace(String key, byte[] content) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
         public InputStream getInputStream(String key) {
             throw new UnsupportedOperationException();
         }
@@ -129,7 +134,7 @@ class ActivityRetentionServiceTest extends QuickdropIntegrationTest {
         enableRetention(EventCategory.ADMIN, 365);
         Long expired = log(EventType.ADMIN_LOGIN, LocalDateTime.now().minusDays(400)).getId();
 
-        try (FakeWebDavServer server = new FakeWebDavServer()) {
+        try (StrictFakeWebDavServer server = new StrictFakeWebDavServer()) {
             StorageService webDav = new WebDavStorageService(
                     () -> new WebDavStorageService.WebDavConfig(server.url(), "user", "secret", ""));
             new ActivityRetentionService(applicationSettingsService, activityLogRepository, webDav, analyticsService)

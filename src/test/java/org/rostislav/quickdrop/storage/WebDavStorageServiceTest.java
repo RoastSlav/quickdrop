@@ -3,7 +3,7 @@ package org.rostislav.quickdrop.storage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.rostislav.quickdrop.support.FakeWebDavServer;
+import org.rostislav.quickdrop.support.StrictFakeWebDavServer;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -13,12 +13,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class WebDavStorageServiceTest extends RemoteStorageServiceContractTest {
 
-    private FakeWebDavServer server;
+    private StrictFakeWebDavServer server;
     private WebDavStorageService service;
 
     @BeforeEach
     void setUp() throws IOException {
-        server = new FakeWebDavServer();
+        server = new StrictFakeWebDavServer();
         service = serviceWithPrefix("");
     }
 

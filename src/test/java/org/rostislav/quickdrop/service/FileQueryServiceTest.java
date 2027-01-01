@@ -11,11 +11,13 @@ import org.rostislav.quickdrop.repository.FileRepository;
 import org.rostislav.quickdrop.repository.PasteRepository;
 import org.rostislav.quickdrop.support.QuickdropIntegrationTest;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.CacheManager;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -30,6 +32,8 @@ class FileQueryServiceTest extends QuickdropIntegrationTest {
     private FileQueryService fileQueryService;
     @Autowired
     private FileRepository fileRepository;
+    @Autowired
+    private CacheManager cacheManager;
     @Autowired
     private PasteRepository pasteRepository;
     @Autowired
@@ -86,6 +90,26 @@ class FileQueryServiceTest extends QuickdropIntegrationTest {
 
         assertEquals(1, page.getTotalElements());
         assertEquals(visible.uuid, page.getContent().get(0).uuid);
+    }
+
+    private int cachedPublicListings() {
+        return ((Map<?, ?>) cacheManager.getCache("publicFiles").getNativeCache()).size();
+    }
+
+    @Test
+    void publicListingCachesOnlyTheFirstUnfilteredPagesOfTheOfferedSizes() {
+        cacheManager.getCache("publicFiles").clear();
+
+        for (int i = 0; i < 25; i++) {
+            fileQueryService.getVisibleFiles(PageRequest.of(0, 20), uniqueTag());
+            fileQueryService.getVisibleFiles(PageRequest.of(1000 + i, 20), null);
+            fileQueryService.getVisibleFiles(PageRequest.of(0, 60 + i), null);
+        }
+        assertEquals(0, cachedPublicListings());
+
+        fileQueryService.getVisibleFiles(PageRequest.of(0, 20), null);
+        fileQueryService.getVisibleFiles(PageRequest.of(0, 20), " ");
+        assertEquals(1, cachedPublicListings());
     }
 
     @Test

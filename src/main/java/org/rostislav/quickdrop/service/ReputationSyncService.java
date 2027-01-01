@@ -3,6 +3,7 @@ package org.rostislav.quickdrop.service;
 import jakarta.annotation.PreDestroy;
 import org.rostislav.quickdrop.model.EventType;
 import org.rostislav.quickdrop.service.AbstractHashFeedProvider.RefreshOutcome;
+import org.rostislav.quickdrop.util.CronExpressions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -124,6 +125,8 @@ public class ReputationSyncService {
             logger.warn("No reputation feed cron expression provided; scheduling skipped");
             return;
         }
+        cronExpression = CronExpressions.orDefault(cronExpression,
+                ApplicationSettingsService.DEFAULT_REPUTATION_FEED_CRON, logger);
         if (cronExpression.equals(currentCron) && scheduledTask != null && !scheduledTask.isCancelled()) {
             return;
         }

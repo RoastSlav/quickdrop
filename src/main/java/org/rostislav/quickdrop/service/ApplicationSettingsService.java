@@ -60,7 +60,10 @@ public class ApplicationSettingsService {
     private static final String DEFAULT_APP_NAME = "QuickDrop";
     private static final String DEFAULT_FAVICON_PATH = "/images/favicon.png";
     private static final String INTERSTITIAL_NON_ADMIN = "NON_ADMIN";
-    private static final String DAILY_330AM_CRON = "0 30 3 * * *";
+    static final String DEFAULT_FILE_DELETION_CRON = "0 0 2 * * *";
+    static final String DEFAULT_BACKUP_CRON = "0 0 4 * * *";
+    static final String DEFAULT_REPUTATION_FEED_CRON = "0 0 4 * * *";
+    static final String DEFAULT_ACTIVITY_RETENTION_CRON = "0 30 3 * * *";
 
     private static final Logger logger = LoggerFactory.getLogger(ApplicationSettingsService.class);
 
@@ -121,7 +124,7 @@ public class ApplicationSettingsService {
             defaults.setMaxFileLifeTime(30L);
             defaults.setFileStoragePath("files");
             defaults.setLogStoragePath(DEFAULT_LOG_STORAGE_PATH);
-            defaults.setFileDeletionCron("0 0 2 * * *");
+            defaults.setFileDeletionCron(DEFAULT_FILE_DELETION_CRON);
             defaults.setAppPasswordEnabled(false);
             defaults.setAppPasswordHash("");
             defaults.setAdminPasswordHash("");
@@ -172,9 +175,9 @@ public class ApplicationSettingsService {
             defaults.setReputationSafeBrowsingEnabled(false);
             defaults.setReputationNetApiEnabled(false);
             defaults.setReputationFailClosed(false);
-            defaults.setReputationFeedCron("0 0 4 * * *");
+            defaults.setReputationFeedCron(DEFAULT_REPUTATION_FEED_CRON);
             defaults.setActivityRetentionEnabled(false);
-            defaults.setActivityRetentionCron(DAILY_330AM_CRON);
+            defaults.setActivityRetentionCron(DEFAULT_ACTIVITY_RETENTION_CRON);
             defaults.setActivityRetentionFileDays(365);
             defaults.setActivityRetentionPasteDays(365);
             defaults.setActivityRetentionShareDays(365);
@@ -209,7 +212,7 @@ public class ApplicationSettingsService {
             dirty = true;
         }
         if (settings.getFileDeletionCron() == null || settings.getFileDeletionCron().isBlank()) {
-            settings.setFileDeletionCron("0 0 2 * * *");
+            settings.setFileDeletionCron(DEFAULT_FILE_DELETION_CRON);
             dirty = true;
         }
         if (settings.getDefaultHomePage() == null || settings.getDefaultHomePage().isBlank()) {
@@ -240,7 +243,7 @@ public class ApplicationSettingsService {
             dirty = true;
         }
         if (settings.getActivityRetentionCron() == null || settings.getActivityRetentionCron().isBlank()) {
-            settings.setActivityRetentionCron(DAILY_330AM_CRON);
+            settings.setActivityRetentionCron(DEFAULT_ACTIVITY_RETENTION_CRON);
             dirty = true;
         }
         if (settings.getShortenerInterstitialMode() == null || settings.getShortenerInterstitialMode().isBlank()) {
@@ -305,13 +308,14 @@ public class ApplicationSettingsService {
      * {@link SettingsChangedEvent} so the cleanup schedule, storage backend clients, and
      * storage health check all pick up the change.
      *
-     * <p>The SMTP password is only overwritten if a non-blank value is provided in the
-     * view-model. When upload passwords are disabled, encryption is also disabled.
-     * If {@code clearLogo} is {@code true} the stored logo filename is cleared;
-     * otherwise a non-empty {@code logoFile} is saved to the {@code branding/}
-     * directory and the filename is recorded.
+     * <p>Passwords, keys and connection strings are only overwritten by a non-blank value,
+     * since the settings page never echoes them back. When upload passwords are disabled,
+     * encryption is also disabled. If {@code clearLogo} is {@code true} the stored logo
+     * filename is cleared; otherwise a non-empty {@code logoFile} is saved to the
+     * {@code branding/} directory and the filename is recorded.
      *
      * @param appPassword new plaintext app password, or {@code null}/{@code ""} to leave unchanged
+     * @throws InvalidLogoException if {@code logoFile} is not accepted; nothing is saved
      */
     // Two evictions, not one: beforeInvocation covers a mid-method failure before save()
     // runs; the post-invocation one closes a race where a concurrent read (e.g.
@@ -324,6 +328,8 @@ public class ApplicationSettingsService {
     })
     public void updateApplicationSettings(ApplicationSettingsViewModel settings, String appPassword, MultipartFile logoFile, boolean clearLogo) {
         ApplicationSettingsEntity entity = applicationSettingsRepository.findById(1L).orElseThrow();
+        // Before the entity is touched, so that a rejected logo leaves every setting as it was.
+        String newLogoFileName = clearLogo || logoFile == null || logoFile.isEmpty() ? null : storeLogo(logoFile);
         entity.setMaxFileSize(settings.getMaxFileSize());
         entity.setMaxFileLifeTime(settings.getMaxFileLifeTime());
         entity.setFileStoragePath(settings.getFileStoragePath());
@@ -421,10 +427,10 @@ public class ApplicationSettingsService {
         entity.setReputationCheckEnabled(settings.isReputationCheckEnabled());
         entity.setReputationFailClosed(settings.isReputationFailClosed());
         String reputationFeedCron = settings.getReputationFeedCron();
-        entity.setReputationFeedCron(reputationFeedCron != null && !reputationFeedCron.isBlank() ? reputationFeedCron : "0 0 4 * * *");
+        entity.setReputationFeedCron(reputationFeedCron != null && !reputationFeedCron.isBlank() ? reputationFeedCron : DEFAULT_REPUTATION_FEED_CRON);
         entity.setActivityRetentionEnabled(settings.isActivityRetentionEnabled());
         String activityRetentionCron = settings.getActivityRetentionCron();
-        entity.setActivityRetentionCron(activityRetentionCron != null && !activityRetentionCron.isBlank() ? activityRetentionCron : DAILY_330AM_CRON);
+        entity.setActivityRetentionCron(activityRetentionCron != null && !activityRetentionCron.isBlank() ? activityRetentionCron : DEFAULT_ACTIVITY_RETENTION_CRON);
         // A negative would put the cutoff in the future and purge unexpired rows; 0 = forever.
         entity.setActivityRetentionFileDays(Math.max(settings.getActivityRetentionFileDays(), 0));
         entity.setActivityRetentionPasteDays(Math.max(settings.getActivityRetentionPasteDays(), 0));
@@ -432,8 +438,12 @@ public class ApplicationSettingsService {
         entity.setActivityRetentionShortlinkDays(Math.max(settings.getActivityRetentionShortlinkDays(), 0));
         entity.setActivityRetentionAdminDays(Math.max(settings.getActivityRetentionAdminDays(), 0));
         entity.setActivityRetentionSystemDays(Math.max(settings.getActivityRetentionSystemDays(), 0));
-        entity.setUrlhausAuthKey(settings.getUrlhausAuthKey());
-        entity.setSafeBrowsingApiKey(settings.getSafeBrowsingApiKey());
+        if (!isBlankOrNull(settings.getUrlhausAuthKey())) {
+            entity.setUrlhausAuthKey(settings.getUrlhausAuthKey());
+        }
+        if (!isBlankOrNull(settings.getSafeBrowsingApiKey())) {
+            entity.setSafeBrowsingApiKey(settings.getSafeBrowsingApiKey());
+        }
         // Can only be (re-)enabled via #acceptReputationProviderTerms; disabling here also
         // clears the acceptance timestamp so re-enabling always re-prompts for the licence.
         entity.setReputationPhishingArmyEnabled(settings.isReputationPhishingArmyEnabled() && entity.getPhishingArmyTermsAcceptedAt() != null);
@@ -482,7 +492,9 @@ public class ApplicationSettingsService {
         entity.setS3PathStyle(settings.isS3PathStyle());
         entity.setS3KeyPrefix(settings.getS3KeyPrefix() != null ? settings.getS3KeyPrefix() : "");
 
-        entity.setAzureConnectionString(settings.getAzureConnectionString());
+        if (!isBlankOrNull(settings.getAzureConnectionString())) {
+            entity.setAzureConnectionString(settings.getAzureConnectionString());
+        }
         entity.setAzureContainerName(settings.getAzureContainerName());
         entity.setAzureKeyPrefix(settings.getAzureKeyPrefix() != null ? settings.getAzureKeyPrefix() : "");
 
@@ -513,33 +525,8 @@ public class ApplicationSettingsService {
 
         if (clearLogo) {
             entity.setLogoFileName(null);
-        } else if (logoFile != null && !logoFile.isEmpty()) {
-            try {
-                validateLogoFile(logoFile);
-                String sanitizedName = logoFile.getOriginalFilename();
-                if (sanitizedName == null || sanitizedName.isBlank()) {
-                    sanitizedName = "custom-logo";
-                }
-                sanitizedName = sanitizedName.replaceAll("[^a-zA-Z0-9._-]", "_");
-                if (sanitizedName.startsWith(".")) {
-                    logger.warn("Rejecting logo filename starting with dot: {}", sanitizedName);
-                    return;
-                }
-                Path brandingDir = AppPaths.BRANDING.toAbsolutePath();
-                Files.createDirectories(brandingDir);
-                Path resolvedPath = brandingDir.resolve(sanitizedName).normalize();
-                if (!resolvedPath.startsWith(brandingDir.normalize())) {
-                    logger.warn("Logo path traversal attempt detected: {}", sanitizedName);
-                    return;
-                }
-                logoFile.transferTo(resolvedPath);
-                entity.setLogoFileName(resolvedPath.getFileName().toString());
-            } catch (IllegalArgumentException e) {
-                logger.warn("Logo upload rejected: {}", e.getMessage());
-                return;
-            } catch (Exception e) {
-                throw new RuntimeException("Failed to store logo file", e);
-            }
+        } else if (newLogoFileName != null) {
+            entity.setLogoFileName(newLogoFileName);
         }
 
         if (appPassword != null && !appPassword.isEmpty()) {
@@ -1243,16 +1230,44 @@ public class ApplicationSettingsService {
     }
 
     /**
+     * Validates a logo upload and stores it in the {@code branding/} directory.
+     *
+     * @return the stored filename
+     * @throws InvalidLogoException if the upload is not accepted
+     */
+    private String storeLogo(MultipartFile logoFile) {
+        validateLogoFile(logoFile);
+        String sanitizedName = logoFile.getOriginalFilename();
+        if (sanitizedName == null || sanitizedName.isBlank()) {
+            sanitizedName = "custom-logo";
+        }
+        sanitizedName = sanitizedName.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (sanitizedName.startsWith(".")) {
+            throw new InvalidLogoException("Logo filename must not start with a dot: " + sanitizedName);
+        }
+        Path brandingDir = AppPaths.BRANDING.toAbsolutePath();
+        Path resolvedPath = brandingDir.resolve(sanitizedName).normalize();
+        if (!resolvedPath.startsWith(brandingDir.normalize())) {
+            throw new InvalidLogoException("Logo filename escapes the branding directory: " + sanitizedName);
+        }
+        try {
+            Files.createDirectories(brandingDir);
+            logoFile.transferTo(resolvedPath);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to store logo file", e);
+        }
+        return resolvedPath.getFileName().toString();
+    }
+
+    /**
      * Validates a logo {@link MultipartFile} before persisting it.
      *
      * <p>Checks the declared MIME type, the file extension, the first 100 bytes for
      * SVG/XML signatures, and enforces a 2 MB size cap.
      *
-     * @throws IllegalArgumentException if the file fails any validation rule
+     * @throws InvalidLogoException if the file fails any validation rule
      */
-    private void validateLogoFile(MultipartFile logoFile) throws IllegalArgumentException {
-        if (logoFile == null || logoFile.isEmpty()) return;
-
+    private void validateLogoFile(MultipartFile logoFile) {
         String contentType = logoFile.getContentType();
         String originalFilename = logoFile.getOriginalFilename();
 
@@ -1261,14 +1276,14 @@ public class ApplicationSettingsService {
                 "image/png", "image/jpeg", "image/gif", "image/webp", "image/x-icon"
         );
         if (contentType == null || !allowedTypes.contains(contentType.toLowerCase())) {
-            throw new IllegalArgumentException(
+            throw new InvalidLogoException(
                     "Logo must be a PNG, JPEG, GIF, WebP, or ICO image. SVG is not allowed.");
         }
 
         if (originalFilename != null) {
             String lower = originalFilename.toLowerCase();
             if (lower.endsWith(".svg") || lower.endsWith(".xml") || lower.endsWith(".html")) {
-                throw new IllegalArgumentException("SVG and XML files are not allowed as logo.");
+                throw new InvalidLogoException("SVG and XML files are not allowed as logo.");
             }
         }
 
@@ -1278,16 +1293,16 @@ public class ApplicationSettingsService {
             if (header.length > 4) {
                 String headerStr = new String(header, 0, Math.min(100, header.length), StandardCharsets.UTF_8);
                 if (headerStr.contains("<svg") || headerStr.contains("<?xml") || headerStr.contains("<!DOCTYPE")) {
-                    throw new IllegalArgumentException(
+                    throw new InvalidLogoException(
                             "SVG/XML content detected. Only raster images are allowed as logo.");
                 }
             }
         } catch (java.io.IOException e) {
-            throw new IllegalArgumentException("Could not read logo file: " + e.getMessage());
+            throw new InvalidLogoException("Could not read logo file: " + e.getMessage());
         }
 
         if (logoFile.getSize() > 2L * 1024L * 1024L) {
-            throw new IllegalArgumentException("Logo file exceeds 2 MB limit.");
+            throw new InvalidLogoException("Logo file exceeds 2 MB limit.");
         }
     }
 }

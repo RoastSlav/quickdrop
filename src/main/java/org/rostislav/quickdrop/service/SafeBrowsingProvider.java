@@ -1,5 +1,6 @@
 package org.rostislav.quickdrop.service;
 
+import org.rostislav.quickdrop.util.SafeBrowsingUrl;
 import org.springframework.boot.restclient.RestTemplateBuilder;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
@@ -17,36 +18,30 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Reputation check against Google Safe Browsing v5's {@code hashes:search} endpoint.
  * Ships disabled; see {@link ApplicationSettingsService#acceptReputationProviderTerms}.
  *
- * <p><strong>Only a truncated hash prefix ever leaves this instance — never the URL itself.</strong>
- * The destination is SHA-256 hashed and only the first 4 bytes of that digest are sent to
- * Google; a match is confirmed locally by checking whether any of the (possibly several)
- * full hashes Google returns for that prefix equals our own full digest. This is the
- * long-standing Safe Browsing hash-prefix protocol specifically so the API provider never
- * learns which exact URLs are being checked. {@code urls:search} (which sends the full URL)
- * is deliberately not used here for that reason.
+ * <p><strong>Only truncated hash prefixes ever leave this instance — never the URL itself.</strong>
+ * Each {@link SafeBrowsingUrl#expressions() expression} of the destination is SHA-256 hashed and only
+ * the first 4 bytes of each digest are sent; a match is confirmed locally against the full hashes
+ * Google returns. {@code urls:search} (which sends the full URL) is deliberately not used.
  *
- * <p><strong>API-shape caveat:</strong> the v5 API was newer/less stable at the time this was
- * written than v4; the request/response shape below (GET {@code /v5/hashes:search} with
- * repeated {@code hashPrefixes} query params, base64url-encoded, and a {@code fullHashes[]}
- * response array of base64 digests) follows Google's published hash-prefix pattern but has
- * not been exercised against a live key. Verify against current Safe Browsing documentation
- * before relying on this in production, and adjust {@link #parseResponse} if the shape has
- * changed.
+ * <p>Not exercised against the live API, which needs a key.
  *
- * <p>Tier-0 cache: verdicts are cached by canonical URL in a small bounded LRU so repeat
- * lookups of the same destination don't re-spend API quota, honouring the response's
- * {@code cacheDurationSeconds} where present.
+ * <p>Verdicts are cached by canonical URL in a small bounded LRU for the response's
+ * {@code cacheDuration}.
  */
 @Service
 public class SafeBrowsingProvider implements ReputationProvider {
     private static final String API_URL = "https://safebrowsing.googleapis.com/v5/hashes:search";
     private static final int MAX_CACHE_ENTRIES = 10_000;
     private static final long DEFAULT_CACHE_DURATION_MILLIS = Duration.ofMinutes(5).toMillis();
+    private static final long MAX_CACHE_DURATION_MILLIS = Duration.ofHours(24).toMillis();
+    private static final Set<String> THREAT_TYPES =
+            Set.of("MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE", "POTENTIALLY_HARMFUL_APPLICATION");
 
     private final ApplicationSettingsService applicationSettingsService;
     private final RestTemplate restTemplate;
@@ -79,9 +74,10 @@ public class SafeBrowsingProvider implements ReputationProvider {
 
     @Override
     public boolean isMalicious(URI uri) throws ReputationCheckException {
-        String canonicalUrl = uri.toString();
+        SafeBrowsingUrl url = SafeBrowsingUrl.canonicalize(uri.toString());
+        String cacheKey = url.toString();
 
-        CachedVerdict cached = verdictCache.get(canonicalUrl);
+        CachedVerdict cached = verdictCache.get(cacheKey);
         if (cached != null && cached.expiresAtEpochMillis > System.currentTimeMillis()) {
             return cached.malicious;
         }
@@ -91,49 +87,68 @@ public class SafeBrowsingProvider implements ReputationProvider {
             throw new ReputationCheckException("Safe Browsing API key is not configured");
         }
 
-        byte[] fullHash = sha256(canonicalUrl);
-        byte[] prefixBytes = Base64.getUrlEncoder().withoutPadding().encode(Arrays.copyOf(fullHash, 4));
-        String prefixParam = new String(prefixBytes, StandardCharsets.US_ASCII);
+        List<byte[]> fullHashes = url.expressions().stream().map(SafeBrowsingProvider::sha256).toList();
+        List<String> prefixes = fullHashes.stream()
+                .map(hash -> Base64.getUrlEncoder().withoutPadding().encodeToString(Arrays.copyOf(hash, 4)))
+                .distinct()
+                .toList();
 
         URI requestUri = UriComponentsBuilder.fromUriString(API_URL)
                 .queryParam("key", apiKey)
-                .queryParam("hashPrefixes", prefixParam)
+                .queryParam("hashPrefixes", prefixes)
                 .build()
                 .toUri();
 
         try {
             ResponseEntity<SafeBrowsingResponse> response = restTemplate.getForEntity(requestUri, SafeBrowsingResponse.class);
             SafeBrowsingResponse body = response.getBody();
-            boolean malicious = parseResponse(body, fullHash);
-            long ttl = body != null && body.cacheDurationSeconds != null
-                    ? Duration.ofSeconds(body.cacheDurationSeconds).toMillis()
-                    : DEFAULT_CACHE_DURATION_MILLIS;
-            verdictCache.put(canonicalUrl, new CachedVerdict(malicious, System.currentTimeMillis() + ttl));
+            boolean malicious = parseResponse(body, fullHashes);
+            long ttl = cacheDurationMillis(body == null ? null : body.cacheDuration);
+            verdictCache.put(cacheKey, new CachedVerdict(malicious, System.currentTimeMillis() + ttl));
             return malicious;
-        } catch (RestClientException e) {
+        } catch (RestClientException | IllegalArgumentException e) {
             throw new ReputationCheckException("Safe Browsing API call failed: " + e.getMessage(), e);
         }
     }
 
-    /**
-     * A hash-prefix match only narrows candidates down to a small set sharing that prefix;
-     * the real destination is only actually flagged if one of the returned full hashes
-     * equals our own full SHA-256 digest.
-     */
-    private static boolean parseResponse(SafeBrowsingResponse body, byte[] ourFullHash) {
+    /** A returned full hash only counts if it is one of ours and carries a detail to enforce. */
+    private static boolean parseResponse(SafeBrowsingResponse body, List<byte[]> ourHashes) {
         if (body == null || body.fullHashes == null) {
             return false;
         }
         for (FullHashEntry entry : body.fullHashes) {
-            if (entry.fullHash == null) {
+            if (entry.fullHash == null || entry.fullHashDetails == null
+                    || entry.fullHashDetails.stream().noneMatch(SafeBrowsingProvider::isEnforceable)) {
                 continue;
             }
             byte[] candidate = Base64.getDecoder().decode(entry.fullHash);
-            if (Arrays.equals(candidate, ourFullHash)) {
+            if (ourHashes.stream().anyMatch(ours -> Arrays.equals(candidate, ours))) {
                 return true;
             }
         }
         return false;
+    }
+
+    // Any attribute rules a detail out: CANARY is not for enforcement, FRAME_ONLY does not apply to a
+    // top-level destination, and the API requires unknown values to be disregarded.
+    private static boolean isEnforceable(FullHashDetail detail) {
+        return detail.threatType != null && THREAT_TYPES.contains(detail.threatType)
+                && (detail.attributes == null || detail.attributes.isEmpty());
+    }
+
+    /** Parses the API's duration format, e.g. {@code "300s"} or {@code "3.5s"}. */
+    private static long cacheDurationMillis(String duration) {
+        if (duration != null && duration.endsWith("s")) {
+            try {
+                double seconds = Double.parseDouble(duration.substring(0, duration.length() - 1));
+                if (seconds >= 0) {
+                    return Math.min((long) (seconds * 1000), MAX_CACHE_DURATION_MILLIS);
+                }
+            } catch (NumberFormatException e) {
+                return DEFAULT_CACHE_DURATION_MILLIS;
+            }
+        }
+        return DEFAULT_CACHE_DURATION_MILLIS;
     }
 
     private static byte[] sha256(String value) {
@@ -151,11 +166,16 @@ public class SafeBrowsingProvider implements ReputationProvider {
     /** Minimal deserialization target for the {@code hashes:search} response body. */
     private static final class SafeBrowsingResponse {
         public List<FullHashEntry> fullHashes;
-        public Long cacheDurationSeconds;
+        public String cacheDuration;
     }
 
     private static final class FullHashEntry {
         public String fullHash;
-        public List<String> threatTypes;
+        public List<FullHashDetail> fullHashDetails;
+    }
+
+    private static final class FullHashDetail {
+        public String threatType;
+        public List<String> attributes;
     }
 }

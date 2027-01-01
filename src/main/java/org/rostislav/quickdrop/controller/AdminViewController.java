@@ -1,7 +1,9 @@
 package org.rostislav.quickdrop.controller;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
+import org.rostislav.quickdrop.config.AppPasswordLogin;
 import org.rostislav.quickdrop.entity.*;
 import org.rostislav.quickdrop.model.*;
 import org.rostislav.quickdrop.service.*;
@@ -9,9 +11,11 @@ import org.rostislav.quickdrop.util.ActivityLogCsv;
 import org.rostislav.quickdrop.util.FileUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.MessageSource;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -23,11 +27,13 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -62,6 +68,7 @@ public class AdminViewController {
 
     /** Number of activity-log entries shown in the dashboard feed. */
     private static final int RECENT_ACTIVITY_LIMIT = 6;
+    private static final MediaType PLAIN_TEXT_UTF8 = new MediaType(MediaType.TEXT_PLAIN, StandardCharsets.UTF_8);
     private static final String ANALYTICS_ATTR = "analytics";
     private static final String PAGE_SIZE_ATTR = "pageSize";
     private static final String QUERY_PARAM = "query";
@@ -77,6 +84,7 @@ public class AdminViewController {
     private final SystemInfoService systemInfoService;
     private final NotificationService notificationService;
     private final ShortLinkService shortLinkService;
+    private final MessageSource messageSource;
 
     public AdminViewController(ApplicationSettingsService applicationSettingsService,
                                AnalyticsService analyticsService,
@@ -86,7 +94,8 @@ public class AdminViewController {
                                SessionService sessionService,
                                SystemInfoService systemInfoService,
                                NotificationService notificationService,
-                               ShortLinkService shortLinkService) {
+                               ShortLinkService shortLinkService,
+                               MessageSource messageSource) {
         this.applicationSettingsService = applicationSettingsService;
         this.analyticsService = analyticsService;
         this.fileQueryService = fileQueryService;
@@ -96,6 +105,7 @@ public class AdminViewController {
         this.systemInfoService = systemInfoService;
         this.notificationService = notificationService;
         this.shortLinkService = shortLinkService;
+        this.messageSource = messageSource;
     }
 
     @GetMapping("/dashboard")
@@ -227,15 +237,22 @@ public class AdminViewController {
                                @RequestParam(value = "appLogo", required = false) MultipartFile appLogo,
                                @RequestParam(value = "clearLogo", required = false, defaultValue = "false") boolean clearLogo,
                                @RequestParam(value = "adminPassword", required = false) String adminPassword,
-                               HttpServletRequest request) {
+                               HttpServletRequest request,
+                               HttpServletResponse response) {
         String validationError = applySettingsPreprocessing(settings, request);
         if (validationError != null) {
             return "redirect:settings?error=" + validationError;
         }
-        applicationSettingsService.updateApplicationSettings(settings, settings.getAppPassword(), appLogo, clearLogo);
+        try {
+            applicationSettingsService.updateApplicationSettings(settings, settings.getAppPassword(), appLogo, clearLogo);
+        } catch (InvalidLogoException e) {
+            logger.warn("Logo upload rejected: {}", e.getMessage());
+            return "redirect:settings?error=invalidLogo";
+        }
         if (adminPassword != null && !adminPassword.isBlank()) {
             applicationSettingsService.setAdminPassword(adminPassword);
         }
+        endOtherLoginsOnPasswordChange(settings.getAppPassword(), adminPassword, request, response);
         RequesterInfo info = FileUtils.getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
         analyticsService.logEvent(EventType.ADMIN_SETTINGS_CHANGE, info.ipAddress(), info.userAgent());
         return "redirect:settings";
@@ -247,18 +264,41 @@ public class AdminViewController {
                                                   @RequestParam(value = "appLogo", required = false) MultipartFile appLogo,
                                                   @RequestParam(value = "clearLogo", required = false, defaultValue = "false") boolean clearLogo,
                                                   @RequestParam(value = "adminPassword", required = false) String adminPassword,
-                                                  HttpServletRequest request) {
+                                                  HttpServletRequest request,
+                                                  Locale locale,
+                                                  HttpServletResponse response) {
         String validationError = applySettingsPreprocessing(settings, request);
         if (validationError != null) {
-            return ResponseEntity.badRequest().body(validationErrorMessage(validationError));
+            return ResponseEntity.badRequest().contentType(PLAIN_TEXT_UTF8)
+                    .body(validationErrorMessage(validationError, locale));
         }
-        applicationSettingsService.updateApplicationSettings(settings, settings.getAppPassword(), appLogo, clearLogo);
+        try {
+            applicationSettingsService.updateApplicationSettings(settings, settings.getAppPassword(), appLogo, clearLogo);
+        } catch (InvalidLogoException e) {
+            logger.warn("Logo upload rejected: {}", e.getMessage());
+            return ResponseEntity.badRequest().contentType(PLAIN_TEXT_UTF8)
+                    .body(validationErrorMessage("invalidLogo", locale));
+        }
         if (adminPassword != null && !adminPassword.isBlank()) {
             applicationSettingsService.setAdminPassword(adminPassword);
         }
+        endOtherLoginsOnPasswordChange(settings.getAppPassword(), adminPassword, request, response);
         RequesterInfo info = FileUtils.getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
         analyticsService.logEvent(EventType.ADMIN_SETTINGS_CHANGE, info.ipAddress(), info.userAgent());
         return ResponseEntity.ok("Settings saved");
+    }
+
+    /** Other logins end when either password changes; the caller making the change stays signed in. */
+    private void endOtherLoginsOnPasswordChange(String appPassword, String adminPassword,
+                                                HttpServletRequest request, HttpServletResponse response) {
+        boolean appPasswordChanged = appPassword != null && !appPassword.isEmpty();
+        boolean adminPasswordChanged = adminPassword != null && !adminPassword.isBlank();
+        if (appPasswordChanged) {
+            AppPasswordLogin.renew(applicationSettingsService.getAppPasswordHash(), request, response);
+        }
+        if (appPasswordChanged || adminPasswordChanged) {
+            sessionService.revokeOtherAdminTokens(request);
+        }
     }
 
     /**
@@ -317,10 +357,14 @@ public class AdminViewController {
             return "invalidLogStoragePath";
         }
 
-        try {
-            CronExpression.parse(settings.getFileDeletionCron());
-        } catch (IllegalArgumentException ex) {
+        if (!CronExpression.isValidExpression(settings.getFileDeletionCron())
+                || !isBlankOrValidCron(settings.getReputationFeedCron())
+                || !isBlankOrValidCron(settings.getActivityRetentionCron())) {
             return "invalidCron";
+        }
+        // Separate code: this one is edited on the Backups page, not on the settings page.
+        if (!isBlankOrValidCron(settings.getBackupCron())) {
+            return "invalidBackupCron";
         }
         String rawPublicBaseUrl = settings.getPublicBaseUrl();
         if (rawPublicBaseUrl != null && !rawPublicBaseUrl.isBlank()
@@ -329,6 +373,10 @@ public class AdminViewController {
         }
 
         return null;
+    }
+
+    private static boolean isBlankOrValidCron(String cron) {
+        return cron == null || cron.isBlank() || CronExpression.isValidExpression(cron);
     }
 
     // Absolute paths are deliberately allowed (Docker deployments mount /app/files, and
@@ -362,13 +410,15 @@ public class AdminViewController {
         }
     }
 
-    private String validationErrorMessage(String code) {
+    private String validationErrorMessage(String code, Locale locale) {
         return switch (code) {
             case "invalidMaxFileSize" -> "Max file size must be greater than zero";
             case "invalidRetention" -> "File retention must be at least 1 day";
             case "invalidStoragePath" -> "Storage path must be a relative path under the app directory";
             case "invalidLogStoragePath" -> "Log storage path must be a relative path under the app directory";
             case "invalidCron" -> "Invalid cron expression";
+            case "invalidBackupCron" -> messageSource.getMessage("validation.settings.backupCron", null, locale);
+            case "invalidLogo" -> messageSource.getMessage("validation.settings.logo", null, locale);
             case "invalidPublicBaseUrl" -> "Public base URL must start with http:// or https:// and include a valid host";
             default -> "Invalid settings";
         };
@@ -385,6 +435,7 @@ public class AdminViewController {
 
         if (BCrypt.checkpw(password, adminPasswordHash)) {
             String adminAccessToken = sessionService.addAdminToken(UUID.randomUUID().toString());
+            SessionService.rotateSessionId(request);
             HttpSession session = request.getSession();
             session.setAttribute(SessionService.ADMIN_SESSION_TOKEN_ATTR, adminAccessToken);
             session.setAttribute("admin-ip", info.ipAddress());
@@ -404,8 +455,10 @@ public class AdminViewController {
 
     @PostMapping("/logout")
     public String logout(HttpServletRequest request) {
-        RequesterInfo info = FileUtils.getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
-        analyticsService.logEvent(EventType.ADMIN_LOGOUT, info.ipAddress(), info.userAgent());
+        if (sessionService.hasValidAdminSession(request)) {
+            RequesterInfo info = FileUtils.getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
+            analyticsService.logEvent(EventType.ADMIN_LOGOUT, info.ipAddress(), info.userAgent());
+        }
         sessionService.invalidateAdminSession(request);
         HttpSession session = request.getSession(false);
         if (session != null) {
@@ -646,7 +699,8 @@ public class AdminViewController {
         };
 
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                        .filename(filename, java.nio.charset.StandardCharsets.UTF_8).build().toString())
                 .contentType(new MediaType("text", "csv", java.nio.charset.StandardCharsets.UTF_8))
                 .body(body);
     }

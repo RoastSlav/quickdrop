@@ -2,18 +2,17 @@ package org.rostislav.quickdrop.interceptor;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.rostislav.quickdrop.entity.Upload;
 import org.rostislav.quickdrop.service.ApplicationSettingsService;
 import org.rostislav.quickdrop.service.ShortCodeService;
+import org.rostislav.quickdrop.util.ClientAddresses;
 import org.rostislav.quickdrop.util.FileUtils;
+import org.rostislav.quickdrop.util.RateLimiter;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.HandlerInterceptor;
 
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
-
 /**
- * Rate-limiting interceptor that enforces a sliding-window request limit per
+ * Rate-limiting interceptor that enforces a per-minute request limit per
  * client address and endpoint group.
  *
  * <p>Classified endpoint groups:
@@ -22,6 +21,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>{@code /admin/password} (non-GET/HEAD/OPTIONS) → {@code admin-login}</li>
  *   <li>{@code /share/**} and {@code /api/file/download/**} → {@code share-download}
  *       (one shared bucket — both consume the same share token)</li>
+ *   <li>{@code /api/file/share/**} (non-GET/HEAD/OPTIONS) for an encrypted upload →
+ *       {@code share-create}, since each call writes another encrypted copy to disk. Share
+ *       links for unencrypted uploads are not limited</li>
  *   <li>{@code /api/link} → {@code shortlink-create}</li>
  *   <li>{@code /s/**} and {@code /api/link/{code}/qr.{svg,png}} → {@code shortlink-resolve}
  *       (one shared bucket — all resolve a short code and act as an existence check)</li>
@@ -33,18 +35,16 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>The client address is resolved via {@link FileUtils#getRequesterInfo}, which only honours
  * {@code X-Forwarded-For}/{@code X-Real-IP} when {@code trustedProxyEnabled} is set — otherwise
  * every request behind an untrusted proxy would key on the proxy's own address, letting one
- * abuser exhaust the quota for every user.
+ * abuser exhaust the quota for every user. IPv6 clients share a bucket per /64.
  */
 @Component
 public class RateLimitInterceptor implements HandlerInterceptor {
 
-    private static final int WINDOW_SECONDS = 60;
     private static final int MAX_ATTEMPTS = 10;
 
     private final ApplicationSettingsService applicationSettingsService;
 
-    /** Tracks (count, windowStart) per "clientAddr:endpointGroup" key. */
-    private final ConcurrentHashMap<String, RateLimitEntry> entries = new ConcurrentHashMap<>();
+    private final RateLimiter limiter = new RateLimiter(MAX_ATTEMPTS);
 
     public RateLimitInterceptor(ApplicationSettingsService applicationSettingsService) {
         this.applicationSettingsService = applicationSettingsService;
@@ -55,29 +55,16 @@ public class RateLimitInterceptor implements HandlerInterceptor {
                              HttpServletResponse response,
                              Object handler) throws Exception {
         String path = InterceptorPathUtils.resolveMatchedPatternOrPath(request);
-        String group = classifyEndpoint(request.getMethod(), path);
+        String group = classifyEndpoint(request, path);
         if (group == null) {
             return true;
         }
 
         String clientAddr = FileUtils.getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled()).ipAddress();
-        String key = clientAddr + ":" + group;
-        long now = System.currentTimeMillis();
-        RateLimitEntry entry = entries.computeIfAbsent(key, k -> new RateLimitEntry(now));
-
-        synchronized (entry) {
-            long windowStart = entry.windowStart.get();
-            if (now - windowStart > WINDOW_SECONDS * 1000L) {
-                entry.count.set(0);
-                entry.windowStart.set(now);
-            }
-
-            int count = entry.count.incrementAndGet();
-            if (count > MAX_ATTEMPTS) {
-                response.setStatus(429);
-                response.setHeader("Retry-After", String.valueOf(WINDOW_SECONDS));
-                return false;
-            }
+        if (!limiter.tryAcquire(ClientAddresses.rateLimitKey(clientAddr) + " " + group)) {
+            response.setStatus(429);
+            response.setHeader("Retry-After", String.valueOf(RateLimiter.WINDOW_SECONDS));
+            return false;
         }
 
         return true;
@@ -92,17 +79,18 @@ public class RateLimitInterceptor implements HandlerInterceptor {
      * window starts seeing 429s that have nothing to do with what's under test.
      */
     public void resetLimits() {
-        entries.clear();
+        limiter.reset();
     }
 
     /**
      * Classifies the canonical matched pattern or decoded path into an endpoint group, or
      * returns {@code null} if the request should not be rate-limited.
      */
-    private String classifyEndpoint(String method, String path) {
+    private String classifyEndpoint(HttpServletRequest request, String path) {
         if (path == null || path.isEmpty()) {
             return null;
         }
+        String method = request.getMethod();
         if (path.equals("/file/password") || path.startsWith("/file/password/")) {
             return isReadOnlyMethod(method) ? null : "file-password";
         }
@@ -117,6 +105,9 @@ public class RateLimitInterceptor implements HandlerInterceptor {
         if (path.startsWith("/share/") || path.startsWith("/api/file/download/")) {
             return "share-download";
         }
+        if (path.startsWith("/api/file/share/")) {
+            return isReadOnlyMethod(method) || isUnencryptedUpload(request) ? null : "share-create";
+        }
         if (path.equals("/api/link")) {
             return "shortlink-create";
         }
@@ -129,18 +120,14 @@ public class RateLimitInterceptor implements HandlerInterceptor {
         return null;
     }
 
+    /** Relies on {@link FilePasswordInterceptor}, registered earlier, having loaded the upload. */
+    private static boolean isUnencryptedUpload(HttpServletRequest request) {
+        return request.getAttribute("fileEntity") instanceof Upload upload && !upload.encrypted;
+    }
+
     private static boolean isReadOnlyMethod(String method) {
         return "GET".equalsIgnoreCase(method)
                 || "HEAD".equalsIgnoreCase(method)
                 || "OPTIONS".equalsIgnoreCase(method);
-    }
-
-    private static class RateLimitEntry {
-        final AtomicInteger count = new AtomicInteger(0);
-        final AtomicLong windowStart;
-
-        RateLimitEntry(long initialWindowStart) {
-            this.windowStart = new AtomicLong(initialWindowStart);
-        }
     }
 }

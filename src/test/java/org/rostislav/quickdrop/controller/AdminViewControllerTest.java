@@ -3,16 +3,22 @@ package org.rostislav.quickdrop.controller;
 import org.junit.jupiter.api.Test;
 import org.rostislav.quickdrop.entity.ActivityLog;
 import org.rostislav.quickdrop.entity.Paste;
+import org.rostislav.quickdrop.entity.RedirectLink;
 import org.rostislav.quickdrop.entity.StoredFile;
 import org.rostislav.quickdrop.model.EventCategory;
 import org.rostislav.quickdrop.model.EventType;
+import org.rostislav.quickdrop.repository.ShortLinkRepository;
 import org.rostislav.quickdrop.service.ApplicationSettingsService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.util.List;
+import java.util.UUID;
+
+import static org.hamcrest.Matchers.containsString;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -22,6 +28,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class AdminViewControllerTest extends ControllerTestSupport {
+
+    @Autowired
+    private ShortLinkRepository shortLinkRepository;
 
     // GET /admin/dashboard
 
@@ -738,6 +747,39 @@ class AdminViewControllerTest extends ControllerTestSupport {
     }
 
     @SuppressWarnings("unchecked")
+    @Test
+    void activityPage_showsTheCodeOfARedirectLink() throws Exception {
+        MockHttpSession session = adminSession();
+        String code = saveRedirectLinkVisit();
+
+        mockMvc.perform(get("/admin/activity").session(session).param("sourceType", "link"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString(">" + code + "</a>")));
+    }
+
+    @Test
+    void activityExport_includesTheCodeOfARedirectLink() throws Exception {
+        MockHttpSession session = adminSession();
+        String code = saveRedirectLinkVisit();
+
+        MvcResult started = mockMvc.perform(get("/admin/activity/export").session(session).param("sourceType", "link"))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+
+        mockMvc.perform(asyncDispatch(started))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString(",SHORTLINK_VISIT,SHORTLINK,," + code + ",")));
+    }
+
+    private String saveRedirectLinkVisit() {
+        RedirectLink link = new RedirectLink();
+        link.code = "act-" + UUID.randomUUID().toString().substring(0, 8);
+        link.targetUrl = "https://example.com/";
+        link = shortLinkRepository.save(link);
+        activityLogRepository.save(new ActivityLog(link, EventType.SHORTLINK_VISIT, "10.8.8.8", "ua"));
+        return link.code;
+    }
+
     private static List<EventType> activityTypes(MvcResult result) {
         Page<ActivityLog> page =
                 (Page<ActivityLog>) result.getModelAndView().getModel().get("activityPage");

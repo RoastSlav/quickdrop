@@ -18,6 +18,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.regex.Pattern;
 
 import static org.rostislav.quickdrop.util.DataValidator.safeString;
 
@@ -50,6 +51,8 @@ public class NotificationService {
     private static final int MAX_EMBED_TITLE = 256;
     private static final int MAX_EMBED_DESCRIPTION = 3800;
     private static final int MAX_EMBEDS_PER_MESSAGE = 10;
+    private static final int MAX_MESSAGE_EMBED_CHARS = 6000;
+    private static final Pattern HTTP_URL = Pattern.compile("(?i)https?://[^\\s\"]+");
 
     private final ApplicationSettingsService applicationSettingsService;
     private final MessageSource messageSource;
@@ -443,9 +446,9 @@ public class NotificationService {
     }
 
     /**
-     * Posts one or more embeds to the configured Discord webhook URL, chunking at Discord's
-     * {@value #MAX_EMBEDS_PER_MESSAGE} embeds-per-message cap. Failures are logged as warnings
-     * and do not propagate.
+     * Posts one or more embeds to the configured Discord webhook URL, split into as many
+     * messages as Discord's per-message limits require. Failures are logged as warnings and
+     * do not propagate.
      */
     private void sendDiscordEmbeds(List<Map<String, Object>> embeds) {
         if (embeds == null || embeds.isEmpty()) {
@@ -456,14 +459,59 @@ public class NotificationService {
             logger.warn("Discord notification blocked: URL failed validation — must be https://discord.com or https://discordapp.com");
             return;
         }
-        for (int i = 0; i < embeds.size(); i += MAX_EMBEDS_PER_MESSAGE) {
-            List<Map<String, Object>> batch = embeds.subList(i, Math.min(i + MAX_EMBEDS_PER_MESSAGE, embeds.size()));
+        for (List<Map<String, Object>> batch : splitIntoMessages(embeds)) {
             try {
                 restTemplate.postForEntity(webhookUrl, Map.of("embeds", batch), Void.class);
             } catch (Exception e) {
-                logger.warn("Discord notification failed: {}", e.getMessage());
+                logger.warn("Discord notification failed: {}", redactUrls(e.getMessage()));
             }
         }
+    }
+
+    private static List<List<Map<String, Object>>> splitIntoMessages(List<Map<String, Object>> embeds) {
+        List<List<Map<String, Object>>> messages = new ArrayList<>();
+        List<Map<String, Object>> current = new ArrayList<>();
+        int currentLength = 0;
+        for (Map<String, Object> embed : embeds) {
+            int length = embedTextLength(embed);
+            if (!current.isEmpty()
+                    && (current.size() == MAX_EMBEDS_PER_MESSAGE || currentLength + length > MAX_MESSAGE_EMBED_CHARS)) {
+                messages.add(current);
+                current = new ArrayList<>();
+                currentLength = 0;
+            }
+            current.add(embed);
+            currentLength += length;
+        }
+        if (!current.isEmpty()) {
+            messages.add(current);
+        }
+        return messages;
+    }
+
+    /** Counts the embed text that Discord sums against its per-message character limit. */
+    private static int embedTextLength(Map<String, Object> embed) {
+        int length = textLength(embed.get("title")) + textLength(embed.get("description"));
+        if (embed.get("footer") instanceof Map<?, ?> footer) {
+            length += textLength(footer.get("text"));
+        }
+        if (embed.get("fields") instanceof List<?> fields) {
+            for (Object field : fields) {
+                if (field instanceof Map<?, ?> values) {
+                    length += textLength(values.get("name")) + textLength(values.get("value"));
+                }
+            }
+        }
+        return length;
+    }
+
+    private static int textLength(Object value) {
+        return value instanceof String text ? text.length() : 0;
+    }
+
+    /** HTTP client errors quote the request URL, and a webhook URL contains its secret token. */
+    private static String redactUrls(String message) {
+        return message == null ? null : HTTP_URL.matcher(message).replaceAll("[URL redacted]");
     }
 
     /**
@@ -501,8 +549,9 @@ public class NotificationService {
             restTemplate.postForEntity(url, Map.of("embeds", List.of(embed)), Void.class);
             return NotificationTestResult.success(messageSource.getMessage("page.settings.notifications.discord.success", null, "Discord test notification sent.", LocaleContextHolder.getLocale()));
         } catch (Exception e) {
-            logger.warn("Discord test notification failed: {}", e.getMessage());
-            String errorMsg = messageSource.getMessage("page.settings.notifications.discord.failed", new Object[]{summarizeReason(e.getMessage())}, "Discord test failed: " + summarizeReason(e.getMessage()), LocaleContextHolder.getLocale());
+            String reason = redactUrls(e.getMessage());
+            logger.warn("Discord test notification failed: {}", reason);
+            String errorMsg = messageSource.getMessage("page.settings.notifications.discord.failed", new Object[]{summarizeReason(reason)}, "Discord test failed: " + summarizeReason(reason), LocaleContextHolder.getLocale());
             return NotificationTestResult.failure(errorMsg);
         }
     }
@@ -742,6 +791,8 @@ public class NotificationService {
         boolean hasAuth = !username.isBlank();
         props.put("mail.smtp.auth", String.valueOf(hasAuth));
         props.put("mail.smtp.starttls.enable", String.valueOf(!useSsl && useTls));
+        // Without this, a server that does not offer STARTTLS gets the credentials in clear text.
+        props.put("mail.smtp.starttls.required", String.valueOf(!useSsl && useTls));
         props.put("mail.smtp.ssl.enable", String.valueOf(useSsl));
         props.put("mail.smtp.connectiontimeout", "10000");
         props.put("mail.smtp.timeout", "10000");

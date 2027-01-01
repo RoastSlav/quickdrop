@@ -12,18 +12,18 @@ import org.rostislav.quickdrop.storage.StorageService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URLEncoder;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
 
 import static org.rostislav.quickdrop.util.FileUtils.*;
 
@@ -31,7 +31,7 @@ import static org.rostislav.quickdrop.util.FileUtils.*;
  * Streams file content to the browser — direct downloads, in-browser previews, and
  * share-token downloads.
  *
- * <p>Handles both plaintext and AES-encrypted files, SVG rasterization for preview,
+ * <p>Handles both plaintext and AES-encrypted files, in-browser preview,
  * and share-token lifecycle (download counter decrement, expiry, sidecar cleanup).
  */
 @Service
@@ -41,7 +41,6 @@ public class FileDownloadService {
     private final UploadRepository uploadRepository;
     private final ApplicationSettingsService applicationSettingsService;
     private final EncryptionService encryptionService;
-    private final SvgRasterizationService svgRasterizationService;
     private final ShortLinkRepository shortLinkRepository;
     private final ActivityLogRepository activityLogRepository;
     private final NotificationService notificationService;
@@ -52,7 +51,6 @@ public class FileDownloadService {
     public FileDownloadService(UploadRepository uploadRepository,
                                ApplicationSettingsService applicationSettingsService,
                                EncryptionService encryptionService,
-                               SvgRasterizationService svgRasterizationService,
                                ShortLinkRepository shortLinkRepository,
                                ActivityLogRepository activityLogRepository,
                                NotificationService notificationService,
@@ -62,7 +60,6 @@ public class FileDownloadService {
         this.uploadRepository = uploadRepository;
         this.applicationSettingsService = applicationSettingsService;
         this.encryptionService = encryptionService;
-        this.svgRasterizationService = svgRasterizationService;
         this.shortLinkRepository = shortLinkRepository;
         this.activityLogRepository = activityLogRepository;
         this.notificationService = notificationService;
@@ -91,6 +88,11 @@ public class FileDownloadService {
             logger.info("Download attempted for soft-deleted file: {}", uuid);
             return ResponseEntity.notFound().build();
         }
+        if (HttpMethod.HEAD.matches(request.getMethod())) {
+            return storageService.exists(fileEntity.uuid)
+                    ? downloadHeaders(fileEntity).build()
+                    : ResponseEntity.notFound().build();
+        }
 
         String password = fileQueryService.getFilePasswordFromSessionToken(request);
 
@@ -115,9 +117,8 @@ public class FileDownloadService {
     /**
      * Streams the file identified by {@code uuid} for in-browser preview.
      *
-     * <p>SVG files are rasterized to PNG before streaming. Returns 428 (Precondition Required)
-     * when the file exceeds the configured preview size limit unless {@code manualOverride}
-     * is {@code true}. Strict security headers are applied to prevent the browser from
+     * <p>Returns 428 (Precondition Required) when the file exceeds the configured preview size
+     * limit unless {@code manualOverride} is {@code true}. Strict security headers are applied to prevent the browser from
      * executing embedded scripts in the streamed content.
      *
      * @param manualOverride when {@code true}, bypasses the file-size preview limit
@@ -165,23 +166,10 @@ public class FileDownloadService {
         }
 
         String contentType = guessContentType(fileEntity.name, isImage, isText, isPdf);
-        String previewFileName = fileEntity.name;
-
-        if (isSvgFile(fileEntity.name)) {
-            try {
-                byte[] pngPreview = svgRasterizationService.rasterizeToPng(inputStream);
-                inputStream = new ByteArrayInputStream(pngPreview);
-                contentType = "image/png";
-                previewFileName = fileEntity.name + ".png";
-            } catch (IOException e) {
-                logger.warn("Failed to rasterize SVG preview for file {}: {}", uuid, e.getMessage());
-                return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE).build();
-            }
-        }
 
         StreamingResponseBody body = getStreamingResponseBody(inputStream);
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"" + previewFileName + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename(fileEntity.name, StandardCharsets.UTF_8).build().toString())
                 .header(HttpHeaders.CONTENT_TYPE, contentType)
                 .header(HttpHeaders.CACHE_CONTROL, "no-cache, no-store, must-revalidate")
                 .header("X-Content-Type-Options", "nosniff")
@@ -199,10 +187,11 @@ public class FileDownloadService {
      *
      * <p>For password-encrypted shares the re-encrypted sidecar is read using the per-share
      * key from the HTTP session. If the sidecar is missing, the broken token is deleted and
-     * {@code null} is returned. Evicts {@code adminFiles} and {@code analytics} caches so
-     * dashboards reflect the updated download count.
+     * {@code null} is returned; if storage cannot be checked, the token is kept. Evicts
+     * {@code adminFiles} and {@code analytics} caches so dashboards reflect the updated
+     * download count.
      *
-     * @return the streaming body, or {@code null} if the token is invalid or the sidecar is missing
+     * @return the streaming body, or {@code null} if the token is invalid or the file cannot be served
      */
     @CacheEvict(value = {"adminFiles", "analytics"}, allEntries = true)
     public StreamingResponseBody streamFileByShareToken(UploadShareLink shareTokenEntity, HttpServletRequest request) {
@@ -217,12 +206,18 @@ public class FileDownloadService {
         Upload upload = shareTokenEntity.upload;
         String sidecarKey = null;
         String shareKey = null;
+        String plainKey = null;
 
         if (shareTokenEntity.shareKeyHash != null) {
             sidecarKey = upload.uuid + "-share-" + shareTokenEntity.code;
-            if (!storageService.exists(sidecarKey)) {
-                logger.warn("Sidecar missing for token {}, deleting broken token", shareTokenEntity.code);
-                shortLinkRepository.deleteByIdTransactional(shareTokenEntity.getId());
+            try {
+                if (!storageService.exists(sidecarKey)) {
+                    logger.warn("Sidecar missing for token {}, deleting broken token", shareTokenEntity.code);
+                    shortLinkRepository.deleteByIdTransactional(shareTokenEntity.getId());
+                    return null;
+                }
+            } catch (UncheckedIOException e) {
+                logger.warn("Share download rejected, cannot check sidecar for token {}", shareTokenEntity.code, e);
                 return null;
             }
             // Enforce key auth server-side BEFORE claiming a download slot so an
@@ -230,6 +225,15 @@ public class FileDownloadService {
             shareKey = (String) request.getSession().getAttribute("share-key-" + shareTokenEntity.code);
             if (shareKey == null) {
                 logger.warn("Share download blocked: no session key for token {}", shareTokenEntity.code);
+                return null;
+            }
+        } else {
+            // Legacy "-decrypted" sidecar (local storage only); fall back to the main file
+            String legacyKey = upload.uuid + "-decrypted";
+            try {
+                plainKey = storageService.exists(legacyKey) ? legacyKey : upload.uuid;
+            } catch (UncheckedIOException e) {
+                logger.warn("Share download rejected, cannot check storage for token {}", shareTokenEntity.code, e);
                 return null;
             }
         }
@@ -274,9 +278,7 @@ public class FileDownloadService {
             };
         } else {
             logHistory(upload, request, EventType.SHARE_DOWNLOAD);
-            // Legacy "-decrypted" sidecar (local storage only); fall back to the main file
-            String legacyKey = upload.uuid + "-decrypted";
-            String streamKey = storageService.exists(legacyKey) ? legacyKey : upload.uuid;
+            final String streamKey = plainKey;
             return outputStream -> {
                 try (InputStream in = storageService.getInputStream(streamKey)) {
                     byte[] buffer = new byte[8192];
@@ -290,6 +292,21 @@ public class FileDownloadService {
                 }
             };
         }
+    }
+
+    /**
+     * Whether {@link #streamFileByShareToken} would serve this request, without claiming a
+     * download, logging or notifying. Used to answer {@code HEAD}.
+     */
+    public boolean isShareDownloadAvailable(UploadShareLink shareTokenEntity, HttpServletRequest request) {
+        if (storageHealthService.isStorageDown() || !validateShareToken(shareTokenEntity)) {
+            return false;
+        }
+        if (shareTokenEntity.shareKeyHash == null) {
+            return true;
+        }
+        return storageService.exists(shareTokenEntity.upload.uuid + "-share-" + shareTokenEntity.code)
+                && request.getSession().getAttribute("share-key-" + shareTokenEntity.code) != null;
     }
 
     /**
@@ -336,12 +353,15 @@ public class FileDownloadService {
             }
         };
 
+        return downloadHeaders(upload).body(responseBody);
+    }
+
+    private ResponseEntity.BodyBuilder downloadHeaders(Upload upload) {
         return ResponseEntity.ok()
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + URLEncoder.encode(upload.name, StandardCharsets.UTF_8) + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(upload.name, StandardCharsets.UTF_8).build().toString())
                 .header(HttpHeaders.CONTENT_TYPE, "application/octet-stream")
                 .header(HttpHeaders.CONTENT_LENGTH, String.valueOf(upload.size))
-                .header("X-Accel-Buffering", "no")
-                .body(responseBody);
+                .header("X-Accel-Buffering", "no");
     }
 
     private void updateShareTokenAfterDownload(UploadShareLink shareTokenEntity, Upload upload) {
@@ -355,14 +375,10 @@ public class FileDownloadService {
                     .orElse(shareTokenEntity);
         }
         if (!validateShareToken(shareTokenEntity)) {
-            deleteShareSidecar(shareTokenEntity);
             shortLinkRepository.deleteByIdTransactional(shareTokenEntity.getId());
+            deleteShareSidecar(shareTokenEntity);
         }
         logger.info("Share token updated. Upload streamed successfully: {}", upload.name);
-    }
-
-    private boolean isSvgFile(String fileName) {
-        return fileName != null && fileName.toLowerCase(Locale.ROOT).endsWith(".svg");
     }
 
     private void logHistory(Upload upload, HttpServletRequest request, EventType eventType) {

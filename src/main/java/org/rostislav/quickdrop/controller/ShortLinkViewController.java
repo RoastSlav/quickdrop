@@ -15,6 +15,7 @@ import org.rostislav.quickdrop.service.UrlNormalizationService;
 import org.rostislav.quickdrop.model.RequesterInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -123,7 +124,7 @@ public class ShortLinkViewController {
         if (!showInterstitial(isAdmin)) {
             // The view and the visit collapse into one step here, so check safety and claim atomically now.
             RequesterInfo info = getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
-            Optional<ShortLink> resolved = shortLinkService.resolveAndRecordVisit(code, info.ipAddress(), info.userAgent());
+            Optional<ShortLink> resolved = visit(code, request, info);
             if (resolved.isEmpty()) {
                 return INVALID_SHARE_LINK_VIEW;
             }
@@ -154,7 +155,7 @@ public class ShortLinkViewController {
         // Keeps this instance's address from reaching the destination as the referrer.
         response.setHeader("Referrer-Policy", "no-referrer");
         RequesterInfo info = getRequesterInfo(request, applicationSettingsService.isTrustedProxyEnabled());
-        Optional<ShortLink> resolved = shortLinkService.resolveAndRecordVisit(code, info.ipAddress(), info.userAgent());
+        Optional<ShortLink> resolved = visit(code, request, info);
         if (resolved.isEmpty()) {
             return INVALID_SHARE_LINK_VIEW;
         }
@@ -173,6 +174,13 @@ public class ShortLinkViewController {
 
     private static String redirectTo(RedirectLink link) {
         return "redirect:" + URI.create(link.targetUrl).toASCIIString();
+    }
+
+    /** Resolves a link that is about to redirect; only a {@code HEAD} request leaves its use budget untouched. */
+    private Optional<ShortLink> visit(String code, HttpServletRequest request, RequesterInfo info) {
+        return HttpMethod.HEAD.matches(request.getMethod())
+                ? shortLinkService.resolveWithoutRecordingVisit(code, info.ipAddress(), info.userAgent())
+                : shortLinkService.resolveAndRecordVisit(code, info.ipAddress(), info.userAgent());
     }
 
     /**

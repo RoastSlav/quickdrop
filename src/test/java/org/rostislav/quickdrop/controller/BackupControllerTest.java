@@ -322,7 +322,8 @@ class BackupControllerTest extends ControllerTestSupport {
 
         mockMvc.perform(get("/admin/backups/download/{filename}", filename).session(session))
                 .andExpect(status().isOk())
-                .andExpect(header().string("Content-Disposition", "attachment; filename=\"" + filename + "\""));
+                .andExpect(header().string("Content-Disposition",
+                        "attachment; filename=\"" + filename + "\"; filename*=UTF-8''" + filename));
     }
 
     @Test

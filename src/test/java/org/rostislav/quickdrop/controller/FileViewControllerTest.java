@@ -3,9 +3,12 @@ package org.rostislav.quickdrop.controller;
 import org.junit.jupiter.api.Test;
 import org.rostislav.quickdrop.entity.Paste;
 import org.rostislav.quickdrop.entity.StoredFile;
+import org.rostislav.quickdrop.support.FixtureFiles;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.web.servlet.MvcResult;
+
+import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -179,6 +182,40 @@ class FileViewControllerTest extends ControllerTestSupport {
         ensureAdminPasswordSet();
         mockMvc.perform(get("/file/preview/does-not-exist"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void previewFile_svg_servesOriginalBytesUnderSandbox() throws Exception {
+        ensureAdminPasswordSet();
+        byte[] svg = FixtureFiles.readFixtureText("xss-payload.svg").getBytes(StandardCharsets.UTF_8);
+        assertSvgPreviewIsSandboxedOriginal(createFile("xss.SVG", svg), svg);
+    }
+
+    @Test
+    void previewFile_svgWithNestedReferences_isNotExpanded() throws Exception {
+        ensureAdminPasswordSet();
+        StringBuilder svg = new StringBuilder("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"10\" height=\"10\">")
+                .append("<defs><rect id=\"l0\" width=\"1\" height=\"1\"/>");
+        for (int level = 1; level <= 3; level++) {
+            svg.append("<g id=\"l").append(level).append("\">")
+                    .append(("<use xlink:href=\"#l" + (level - 1) + "\"/>").repeat(10))
+                    .append("</g>");
+        }
+        byte[] content = svg.append("</defs><use xlink:href=\"#l3\"/></svg>").toString().getBytes(StandardCharsets.UTF_8);
+        assertSvgPreviewIsSandboxedOriginal(createFile("nested.svg", content), content);
+    }
+
+    private void assertSvgPreviewIsSandboxedOriginal(StoredFile file, byte[] content) throws Exception {
+        MvcResult result = mockMvc.perform(get("/file/preview/" + file.uuid))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        mockMvc.perform(asyncDispatch(result))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType("image/svg+xml"))
+                .andExpect(content().bytes(content))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().stringValues("Content-Security-Policy",
+                        "default-src 'none'; script-src 'none'; object-src 'none'; frame-ancestors 'none'; sandbox"));
     }
 
     // POST /file/download/log/{uuid}

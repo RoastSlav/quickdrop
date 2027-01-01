@@ -2,10 +2,10 @@ package org.rostislav.quickdrop.service;
 
 import org.rostislav.quickdrop.model.LinkVerdict;
 import org.rostislav.quickdrop.model.NormalizedUrl;
+import org.rostislav.quickdrop.util.UrlCanonicalizer;
 import org.springframework.stereotype.Service;
 
 import java.net.URI;
-import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 
@@ -127,7 +127,8 @@ public class LinkGuard {
         if (rules.isEmpty()) {
             return Optional.empty();
         }
-        boolean matches = rules.stream().anyMatch(rule -> domainMatches(host, rule));
+        String canonicalHost = UrlCanonicalizer.host(host);
+        boolean matches = rules.stream().anyMatch(rule -> domainMatches(canonicalHost, rule));
         if ("BLOCKLIST".equals(mode) && matches) {
             return Optional.of("This destination has been blocked by the administrator.");
         }
@@ -143,9 +144,9 @@ public class LinkGuard {
         }
         Set<String> rules = new java.util.HashSet<>();
         for (String line : raw.split("\\R")) {
-            String trimmed = line.trim().toLowerCase(Locale.ROOT);
-            if (!trimmed.isEmpty()) {
-                rules.add(trimmed);
+            String rule = UrlCanonicalizer.host(line.trim());
+            if (!rule.isEmpty()) {
+                rules.add(rule);
             }
         }
         return rules;
@@ -153,7 +154,6 @@ public class LinkGuard {
 
     /** {@code host} matches {@code rule} exactly, or as a subdomain of it. */
     private boolean domainMatches(String host, String rule) {
-        String lowerHost = host.toLowerCase(Locale.ROOT);
-        return lowerHost.equals(rule) || lowerHost.endsWith("." + rule);
+        return host.equals(rule) || host.endsWith("." + rule);
     }
 }

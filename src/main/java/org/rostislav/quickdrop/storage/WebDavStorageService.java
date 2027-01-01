@@ -10,6 +10,7 @@ import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -102,11 +103,13 @@ public class WebDavStorageService implements StorageService {
     @Override
     public boolean exists(String key) {
         try {
-            return getSardine().exists(fullUrl(key));
+            if (getSardine().exists(fullUrl(key))) return true;
+            // A wrong URL answers 404 too, so the containing collection has to be there.
+            if (getSardine().exists(fullUrl(""))) return false;
         } catch (Exception e) {
-            logger.warn("WebDAV exists check failed for {}: {}", key, e.getMessage());
-            return false;
+            throw new UncheckedIOException(new IOException("WebDAV exists check failed for " + key, e));
         }
+        throw new UncheckedIOException(new IOException("WebDAV collection not found while checking " + key));
     }
 
     @Override

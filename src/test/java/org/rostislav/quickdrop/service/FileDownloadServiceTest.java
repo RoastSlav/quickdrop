@@ -2,6 +2,7 @@ package org.rostislav.quickdrop.service;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.rostislav.quickdrop.entity.UploadShareLink;
@@ -9,6 +10,7 @@ import org.rostislav.quickdrop.entity.StoredFile;
 import org.rostislav.quickdrop.repository.ActivityLogRepository;
 import org.rostislav.quickdrop.repository.ShortLinkRepository;
 import org.rostislav.quickdrop.repository.UploadRepository;
+import org.rostislav.quickdrop.storage.LocalStorageService;
 import org.rostislav.quickdrop.storage.StorageService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -18,6 +20,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Path;
 import java.time.LocalDate;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -546,5 +549,21 @@ class FileDownloadServiceTest {
         when(storageService.delete("u11-share-tok")).thenReturn(false);
 
         assertDoesNotThrow(() -> newService().deleteShareSidecar(token));
+    }
+
+    @Test
+    void streamFileByShareToken_uncheckableSidecar_keepsToken(@TempDir Path dir) {
+        StoredFile file = file("uuid-1", "a.txt", true);
+        UploadShareLink token = new UploadShareLink("tok12", file, null, 3);
+        token.shareKeyHash = "hash";
+        FileDownloadService service = new FileDownloadService(uploadRepository, applicationSettingsService,
+                encryptionService, svgRasterizationService, shareTokenRepository, activityLogRepository,
+                notificationService, fileQueryService,
+                new LocalStorageService(() -> dir.resolve("unmounted").toString()), storageHealthService);
+
+        assertNull(service.streamFileByShareToken(token, request()));
+
+        verify(shareTokenRepository, never()).deleteByIdTransactional(any());
+        verify(shareTokenRepository, never()).decrementDownloadCount(any());
     }
 }

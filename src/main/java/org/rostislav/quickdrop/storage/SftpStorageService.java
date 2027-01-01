@@ -165,11 +165,12 @@ public class SftpStorageService implements StorageService {
                 ch.lstat(remotePath(key));
                 return true;
             } catch (SftpException e) {
-                return e.id != ChannelSftp.SSH_FX_NO_SUCH_FILE;
+                if (e.id != ChannelSftp.SSH_FX_NO_SUCH_FILE) throw e;
+                ch.stat(remotePath("")); // throws if the base directory itself is missing
+                return false;
             }
         } catch (Exception e) {
-            logger.warn("SFTP exists check failed for {}: {}", key, e.getMessage());
-            return false;
+            throw new UncheckedIOException(new IOException("SFTP exists check failed for " + key, e));
         } finally {
             if (ch != null) try { ch.disconnect(); } catch (Exception ignored) {}
             if (s != null) try { s.disconnect(); } catch (Exception ignored) {}

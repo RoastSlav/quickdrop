@@ -5,7 +5,9 @@ import org.slf4j.LoggerFactory;
 
 import java.io.*;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Collections;
 import java.util.List;
 
@@ -42,12 +44,30 @@ public class LocalStorageService implements StorageService {
 
     @Override
     public boolean exists(String key) {
-        return Files.exists(resolve(key));
+        Path path = resolve(key);
+        try {
+            Files.readAttributes(path, BasicFileAttributes.class);
+            return true;
+        } catch (NoSuchFileException e) {
+            if (rootExists()) return false;
+            throw new UncheckedIOException("Storage directory is missing: " + rootSupplier.get(), e);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot check " + path, e);
+        }
+    }
+
+    private boolean rootExists() {
+        return Files.isDirectory(Path.of(rootSupplier.get()));
     }
 
     @Override
     public boolean delete(String key) {
         Path path = resolve(key);
+        // Without the directory (e.g. a detached volume) the file cannot be known to be gone.
+        if (!rootExists()) {
+            logger.error("Storage directory is missing, not deleting: {}", path);
+            return false;
+        }
         try {
             boolean existed = Files.deleteIfExists(path);
             if (!existed) {

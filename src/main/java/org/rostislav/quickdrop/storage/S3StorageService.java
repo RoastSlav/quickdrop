@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -13,6 +14,7 @@ import software.amazon.awssdk.services.s3.model.*;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -93,7 +95,7 @@ public class S3StorageService implements StorageService {
                     .bucket(bucket())
                     .key(objectKey(key))
                     .build());
-        } catch (S3Exception e) {
+        } catch (SdkException e) {
             throw new IOException("Failed to open S3 object: " + key, e);
         }
     }
@@ -107,7 +109,7 @@ public class S3StorageService implements StorageService {
                     .key(fullKey)
                     .build()).uploadId();
             return new S3MultipartOutputStream(fullKey, uploadId);
-        } catch (S3Exception e) {
+        } catch (SdkException e) {
             throw new IOException("Failed to start S3 multipart upload for: " + key, e);
         }
     }
@@ -121,10 +123,11 @@ public class S3StorageService implements StorageService {
                     .build());
             return true;
         } catch (NoSuchKeyException e) {
-            return false;
-        } catch (S3Exception e) {
-            logger.warn("S3 exists check failed for key {}: {}", key, e.getMessage());
-            return false;
+            // A HEAD 404 has no body, so a missing bucket looks the same as a missing object.
+            if (isReachable()) return false;
+            throw new UncheckedIOException(new IOException("S3 bucket is not available for key: " + key, e));
+        } catch (Exception e) {
+            throw new UncheckedIOException(new IOException("S3 exists check failed for key: " + key, e));
         }
     }
 
@@ -137,7 +140,7 @@ public class S3StorageService implements StorageService {
                     .build());
             logger.info("Deleted S3 object: {}", key);
             return true;
-        } catch (S3Exception e) {
+        } catch (SdkException e) {
             logger.error("Failed to delete S3 object {}: {}", key, e.getMessage());
             return false;
         }
@@ -169,7 +172,7 @@ public class S3StorageService implements StorageService {
                 req = req.toBuilder().continuationToken(response.nextContinuationToken()).build();
             } while (Boolean.TRUE.equals(response.isTruncated()));
             return result;
-        } catch (S3Exception e) {
+        } catch (SdkException e) {
             logger.error("Failed to list S3 objects with suffix {}: {}", suffix, e.getMessage());
             return Collections.emptyList();
         }
@@ -264,7 +267,7 @@ public class S3StorageService implements StorageService {
                         .build());
                 partNumber++;
                 bufferPos = 0;
-            } catch (S3Exception e) {
+            } catch (SdkException e) {
                 abort();
                 throw new IOException("S3 uploadPart failed for key: " + key, e);
             }

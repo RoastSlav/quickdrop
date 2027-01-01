@@ -17,6 +17,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.scheduling.support.CronTrigger;
 import org.springframework.stereotype.Service;
 
+import java.io.UncheckedIOException;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -180,24 +181,37 @@ public class ScheduleService {
      * <p>Only non-deleted records are scanned; uploads that were already soft-deleted
      * legitimately have no file on disk and are skipped.
      *
+     * <p>Nothing is removed when the backend is unreachable or a check fails. No record is
+     * removed when more than half of the files are missing, which points at a detached
+     * volume or a wrong storage setting rather than at individually removed files.
+     *
      * <p>Runs daily at 03:00.
      */
     @Scheduled(cron = "0 0 3 * * *")
     public void cleanDatabaseFromDeletedFiles() {
         logger.info("Cleaning database from deleted files");
+        if (!storageService.isReachable()) {
+            logger.warn("Storage backend is unreachable, skipping the missing-file cleanup");
+            return;
+        }
 
         List<String> uuidsToRemove = new ArrayList<>();
         int page = 0;
         final int BATCH_SIZE = 100;
         Page<Upload> batch;
-        do {
-            batch = uploadRepository.findAllNotDeleted(PageRequest.of(page++, BATCH_SIZE));
-            for (Upload file : batch) {
-                if (!fileQueryService.fileExistsInFileSystem(file.uuid)) {
-                    uuidsToRemove.add(file.uuid);
+        try {
+            do {
+                batch = uploadRepository.findAllNotDeleted(PageRequest.of(page++, BATCH_SIZE));
+                for (Upload file : batch) {
+                    if (!fileQueryService.fileExistsInFileSystem(file.uuid)) {
+                        uuidsToRemove.add(file.uuid);
+                    }
                 }
-            }
-        } while (batch.hasNext());
+            } while (batch.hasNext());
+        } catch (UncheckedIOException e) {
+            logger.error("Storage check failed, aborting the missing-file cleanup", e);
+            return;
+        }
 
         storageService.listKeySuffix("-decrypted").forEach(key -> {
             String uuid = key.replace("-decrypted", "");
@@ -215,7 +229,12 @@ public class ScheduleService {
             );
         });
 
-        if (!uuidsToRemove.isEmpty()) {
+        long scanned = batch.getTotalElements();
+        if (uuidsToRemove.size() * 2L > scanned) {
+            logger.error("{} of {} uploads have no file in storage, keeping all records. Check that the storage "
+                    + "volume is mounted and that the storage path and backend are correct.",
+                    uuidsToRemove.size(), scanned);
+        } else if (!uuidsToRemove.isEmpty()) {
             // Delegate to the helper so each removeFileFromDatabase call is wrapped in a transaction.
             scheduleTransactionHelper.softDeleteByUuids(uuidsToRemove);
             logger.info("Removed {} database records for missing files", uuidsToRemove.size());

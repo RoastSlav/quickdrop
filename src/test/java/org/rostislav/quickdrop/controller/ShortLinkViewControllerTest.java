@@ -9,14 +9,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.annotation.DirtiesContext;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-/**
- * NB: {@code RateLimitInterceptor} does not currently cover {@code /s/**} (added in a later
- * change alongside the general rate-limit rollout), so no request-count ceiling applies here.
- */
 class ShortLinkViewControllerTest extends ControllerTestSupport {
 
     @Autowired
@@ -180,7 +179,7 @@ class ShortLinkViewControllerTest extends ControllerTestSupport {
         RedirectLink link = shortLinkService.createRedirectLink(
                 "example.com/go-test", null, null, null, false, "127.0.0.1");
 
-        mockMvc.perform(get("/s/" + link.code + "/go"))
+        mockMvc.perform(post("/s/" + link.code + "/go").with(csrf()))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("https://example.com/go-test"));
 
@@ -190,7 +189,7 @@ class ShortLinkViewControllerTest extends ControllerTestSupport {
     @Test
     void confirm_unknownCode_showsInvalidLink() throws Exception {
         ensureAdminPasswordSet();
-        mockMvc.perform(get("/s/does-not-exist/go"))
+        mockMvc.perform(post("/s/does-not-exist/go").with(csrf()))
                 .andExpect(status().isOk())
                 .andExpect(view().name("invalid-share-link"));
     }
@@ -201,8 +200,8 @@ class ShortLinkViewControllerTest extends ControllerTestSupport {
         RedirectLink link = shortLinkService.createRedirectLink(
                 "example.com/single-use", null, 1, null, false, "127.0.0.1");
 
-        mockMvc.perform(get("/s/" + link.code + "/go")).andExpect(status().is3xxRedirection());
-        mockMvc.perform(get("/s/" + link.code + "/go"))
+        mockMvc.perform(post("/s/" + link.code + "/go").with(csrf())).andExpect(status().is3xxRedirection());
+        mockMvc.perform(post("/s/" + link.code + "/go").with(csrf()))
                 .andExpect(status().isOk())
                 .andExpect(view().name("invalid-share-link"));
     }
@@ -213,7 +212,7 @@ class ShortLinkViewControllerTest extends ControllerTestSupport {
         StoredFile file = createFile("limited.txt", "hi".getBytes());
         UploadShareLink token = createShareToken(file, null, 1);
 
-        mockMvc.perform(get("/s/" + token.code + "/go"))
+        mockMvc.perform(post("/s/" + token.code + "/go").with(csrf()))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/share/" + token.code));
 
@@ -229,7 +228,8 @@ class ShortLinkViewControllerTest extends ControllerTestSupport {
         RedirectLink link = shortLinkService.createRedirectLink(
                 "https://93.184.216.34/audit-go", null, null, null, false, "127.0.0.1");
 
-        mockMvc.perform(get("/s/" + link.code + "/go")
+        mockMvc.perform(post("/s/" + link.code + "/go")
+                        .with(csrf())
                         .with(req -> {
                             req.setRemoteAddr("198.51.100.42");
                             return req;
@@ -261,5 +261,88 @@ class ShortLinkViewControllerTest extends ControllerTestSupport {
         mockMvc.perform(get("/s/" + link.code))
                 .andExpect(status().isOk())
                 .andExpect(view().name("invalid-share-link"));
+    }
+
+    @Test
+    @DirtiesContext
+    void confirm_plainGet_showsPreviewFirstWithoutConsuming() throws Exception {
+        ensureAdminPasswordSet();
+        updateSettings(s -> s.setShortenerInterstitialMode("ALWAYS"));
+        RedirectLink link = shortLinkService.createRedirectLink(
+                "https://93.184.216.34/guarded", null, 1, null, false, "127.0.0.1");
+
+        mockMvc.perform(get("/s/" + link.code + "/go"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/s/" + link.code));
+
+        RedirectLink reloaded = shareTokenRepository.findRedirectLinkById(link.getId()).orElseThrow();
+        assertEquals(1, reloaded.remainingUses);
+        assertEquals(0, reloaded.useCount);
+    }
+
+    @Test
+    void confirm_postWithoutCsrfToken_isForbiddenWithoutConsuming() throws Exception {
+        ensureAdminPasswordSet();
+        RedirectLink link = shortLinkService.createRedirectLink(
+                "https://93.184.216.34/forged", null, 1, null, false, "127.0.0.1");
+
+        mockMvc.perform(post("/s/" + link.code + "/go"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/s/" + link.code + "/go").with(csrf().useInvalidToken()))
+                .andExpect(status().isForbidden());
+
+        assertEquals(1, shareTokenRepository.findById(link.getId()).orElseThrow().remainingUses);
+    }
+
+    @Test
+    void preview_continueButtonPostsWithCsrfToken() throws Exception {
+        ensureAdminPasswordSet();
+        RedirectLink link = shortLinkService.createRedirectLink(
+                "https://93.184.216.34/form", null, null, null, false, "127.0.0.1");
+
+        mockMvc.perform(get("/s/" + link.code))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString(
+                        "method=\"post\" action=\"/s/" + link.code + "/go\"")))
+                .andExpect(content().string(containsString("name=\"_csrf\"")));
+    }
+
+    @Test
+    void confirm_sendsNoReferrerToTheDestination() throws Exception {
+        ensureAdminPasswordSet();
+        RedirectLink link = shortLinkService.createRedirectLink(
+                "https://93.184.216.34/referrer", null, null, null, false, "127.0.0.1");
+
+        mockMvc.perform(post("/s/" + link.code + "/go").with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(header().string("Referrer-Policy", "no-referrer"));
+    }
+
+    @Test
+    @DirtiesContext
+    void resolve_nonAsciiDestination_redirectsToPercentEncodedUrl() throws Exception {
+        ensureAdminPasswordSet();
+        updateSettings(s -> s.setShortenerInterstitialMode("NEVER"));
+        RedirectLink link = shortLinkService.createRedirectLink(
+                "https://93.184.216.34/wiki/Пример?q=é#Ω", null, 1, null, false, "127.0.0.1");
+
+        mockMvc.perform(get("/s/" + link.code))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl(
+                        "https://93.184.216.34/wiki/%D0%9F%D1%80%D0%B8%D0%BC%D0%B5%D1%80?q=%C3%A9#%CE%A9"));
+    }
+
+    @Test
+    void confirm_storedUnencodedDestination_redirectsToPercentEncodedUrl() throws Exception {
+        ensureAdminPasswordSet();
+        RedirectLink link = shortLinkService.createRedirectLink(
+                "https://93.184.216.34/stored", null, null, null, false, "127.0.0.1");
+        link.targetUrl = "https://93.184.216.34/wiki/Пример%20a";
+        shareTokenRepository.save(link);
+
+        mockMvc.perform(post("/s/" + link.code + "/go").with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl(
+                        "https://93.184.216.34/wiki/%D0%9F%D1%80%D0%B8%D0%BC%D0%B5%D1%80%20a"));
     }
 }

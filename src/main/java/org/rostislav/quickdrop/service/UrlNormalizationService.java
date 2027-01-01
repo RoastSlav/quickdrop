@@ -76,8 +76,12 @@ public class UrlNormalizationService {
             throw new InvalidUrlException("That doesn't look like a valid web address.");
         }
 
-        String absoluteForm = uri.toString();
-        return new NormalizedUrl(uri, absoluteForm, toDisplayForm(absoluteForm));
+        // A Location header cannot carry non-ASCII characters.
+        String absoluteForm = uri.toASCIIString();
+        if (absoluteForm.length() > MAX_URL_LENGTH) {
+            throw new InvalidUrlException("That address is too long.");
+        }
+        return new NormalizedUrl(URI.create(absoluteForm), absoluteForm, toDisplayForm(absoluteForm));
     }
 
     /**

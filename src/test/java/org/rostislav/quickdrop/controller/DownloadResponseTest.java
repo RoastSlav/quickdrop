@@ -21,6 +21,7 @@ import java.nio.file.Files;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 
 /**
@@ -161,12 +162,12 @@ class DownloadResponseTest extends ControllerTestSupport {
         MockHttpServletResponse response = perform(head("/s/" + link.code + "/go"));
 
         assertEquals(302, response.getStatus());
-        assertEquals("https://example.com/confirmed", response.getRedirectedUrl());
+        assertEquals("/s/" + link.code, response.getRedirectedUrl());
         assertUnused(link);
         assertEquals(visits, activityLogRepository.countByEventType(EventType.SHORTLINK_VISIT));
 
         assertEquals("https://example.com/confirmed",
-                perform(get("/s/" + link.code + "/go")).getRedirectedUrl());
+                perform(post("/s/" + link.code + "/go").with(csrf())).getRedirectedUrl());
     }
 
     @Test

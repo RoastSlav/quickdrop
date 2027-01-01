@@ -84,7 +84,8 @@ public class LinkGuard {
     public LinkVerdict checkForRedirect(String storedAbsoluteUrl) {
         URI uri;
         try {
-            uri = URI.create(storedAbsoluteUrl);
+            // Stored values may hold raw non-ASCII; check the form that gets sent to the browser.
+            uri = URI.create(URI.create(storedAbsoluteUrl).toASCIIString());
         } catch (IllegalArgumentException e) {
             return LinkVerdict.block("invalid_url", "This link points somewhere invalid.");
         }

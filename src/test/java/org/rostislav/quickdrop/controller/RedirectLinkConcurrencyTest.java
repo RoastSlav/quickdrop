@@ -2,6 +2,7 @@ package org.rostislav.quickdrop.controller;
 
 import org.junit.jupiter.api.Test;
 import org.rostislav.quickdrop.entity.RedirectLink;
+import org.rostislav.quickdrop.interceptor.RateLimitInterceptor;
 import org.rostislav.quickdrop.service.ShortLinkService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -19,15 +20,17 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * End-to-end concurrency regression tests for limited-use redirect links over a real
- * embedded server (RANDOM_PORT) so simultaneous HTTP requests genuinely race against
- * SQLite on both {@code /s/{code}/go} and direct-redirect {@code /s/{code}}.
+ * End-to-end tests for redirect links over a real embedded server (RANDOM_PORT), so
+ * simultaneous HTTP requests genuinely race against SQLite on both {@code /s/{code}/go} and
+ * direct-redirect {@code /s/{code}}, and response headers pass through the real connector.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -39,6 +42,9 @@ class RedirectLinkConcurrencyTest extends ControllerTestSupport {
     @Autowired
     private ShortLinkService shortLinkService;
 
+    @Autowired
+    private RateLimitInterceptor rateLimiter;
+
     @Test
     void concurrentConfirmRequestsAgainstSingleUseLink_atMostOneRedirects() throws Exception {
         ensureAdminPasswordSet();
@@ -46,7 +52,7 @@ class RedirectLinkConcurrencyTest extends ControllerTestSupport {
         RedirectLink link = shortLinkService.createRedirectLink(
                 "https://93.184.216.34/one-use", null, 1, null, false, "127.0.0.1");
 
-        List<Integer> statuses = fireConcurrentGets("/s/" + link.code + "/go", 10);
+        List<Integer> statuses = fireConcurrentConfirms(link.code, 10);
 
         long redirects = statuses.stream().filter(status -> status == 302).count();
         assertEquals(1, redirects, "expected exactly one 302 redirect among " + statuses);
@@ -61,7 +67,7 @@ class RedirectLinkConcurrencyTest extends ControllerTestSupport {
         RedirectLink link = shortLinkService.createRedirectLink(
                 "https://93.184.216.34/three-use", null, 3, null, false, "127.0.0.1");
 
-        List<Integer> statuses = fireConcurrentGets("/s/" + link.code + "/go", 10);
+        List<Integer> statuses = fireConcurrentConfirms(link.code, 10);
 
         long redirects = statuses.stream().filter(status -> status == 302).count();
         assertEquals(3, redirects, "expected exactly three 302 redirects among " + statuses);
@@ -87,21 +93,63 @@ class RedirectLinkConcurrencyTest extends ControllerTestSupport {
         assertEquals(1, reloaded.useCount);
     }
 
+    @Test
+    @DirtiesContext
+    void nonAsciiDestination_sendsPercentEncodedLocationHeader() throws Exception {
+        ensureAdminPasswordSet();
+        updateSettings(s -> s.setShortenerInterstitialMode("NEVER"));
+        RedirectLink link = shortLinkService.createRedirectLink(
+                "https://93.184.216.34/wiki/Пример", null, 1, null, false, "127.0.0.1");
+
+        HttpResponse<Void> response = HttpClient.newHttpClient()
+                .send(HttpRequest.newBuilder(localUri("/s/" + link.code)).build(), HttpResponse.BodyHandlers.discarding());
+
+        assertEquals(302, response.statusCode());
+        assertEquals("https://93.184.216.34/wiki/%D0%9F%D1%80%D0%B8%D0%BC%D0%B5%D1%80",
+                response.headers().firstValue("Location").orElse(null));
+    }
+
+    private URI localUri(String path) {
+        return URI.create("http://127.0.0.1:" + port + path);
+    }
+
     private List<Integer> fireConcurrentGets(String path, int concurrency) throws Exception {
+        return fireConcurrently(HttpRequest.newBuilder(localUri(path)).GET().build(), concurrency);
+    }
+
+    /** Opens the preview page once, then submits its Continue form concurrently. */
+    private List<Integer> fireConcurrentConfirms(String code, int concurrency) throws Exception {
+        HttpResponse<String> preview = HttpClient.newHttpClient()
+                .send(HttpRequest.newBuilder(localUri("/s/" + code)).build(), HttpResponse.BodyHandlers.ofString());
+        String cookie = preview.headers().allValues("Set-Cookie").stream()
+                .filter(value -> value.startsWith("XSRF-TOKEN="))
+                .map(value -> value.split(";", 2)[0])
+                .findFirst().orElseThrow();
+        Matcher token = Pattern.compile("name=\"_csrf\" value=\"([^\"]+)\"").matcher(preview.body());
+        assertTrue(token.find(), "preview page must carry a CSRF token");
+        // The preview counts against the same rate-limit bucket as the confirms.
+        rateLimiter.resetLimits();
+
+        HttpRequest confirm = HttpRequest.newBuilder(localUri("/s/" + code + "/go"))
+                .header("Cookie", cookie)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString("_csrf=" + token.group(1)))
+                .build();
+        return fireConcurrently(confirm, concurrency);
+    }
+
+    private List<Integer> fireConcurrently(HttpRequest request, int concurrency) throws Exception {
         ExecutorService executor = Executors.newFixedThreadPool(concurrency);
         CountDownLatch ready = new CountDownLatch(concurrency);
         CountDownLatch go = new CountDownLatch(1);
         HttpClient client = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
-        URI uri = URI.create("http://127.0.0.1:" + port + path);
-
         try {
             List<Future<Integer>> futures = IntStream.range(0, concurrency)
                     .mapToObj(i -> executor.submit(() -> {
                         ready.countDown();
                         go.await();
-                        HttpRequest request = HttpRequest.newBuilder(uri).GET().build();
                         HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
                         return response.statusCode();
                     }))

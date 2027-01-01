@@ -127,7 +127,9 @@ public class FileQueryService {
         return passwordEncoder.matches(password, upload.passwordHash);
     }
 
-    @Cacheable(value = "publicFiles", key = "'page:' + #pageable.pageNumber + ':size:' + #pageable.pageSize + ':q:' + (#query == null ? '' : #query.toLowerCase())")
+    // Anonymous callers choose these arguments, so only a fixed set of combinations is cached.
+    @Cacheable(value = "publicFiles", key = "'page:' + #pageable.pageNumber + ':size:' + #pageable.pageSize",
+            condition = "(#query == null || #query.isBlank()) && #pageable.pageNumber < 10 && {10, 20, 50, 100}.contains(#pageable.pageSize)")
     public Page<StoredFile> getVisibleFiles(Pageable pageable, String query) {
         if (query == null || query.isBlank()) {
             return fileRepository.findAllNotHiddenFiles(pageable);

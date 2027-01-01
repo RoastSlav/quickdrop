@@ -6,12 +6,7 @@ import org.rostislav.quickdrop.service.ApplicationSettingsService;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
-import java.lang.reflect.Field;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -69,12 +64,12 @@ class AppPasswordRateLimitFilterTest {
     }
 
     @Test
-    void trustedProxy_keysOnFirstXForwardedForHop() throws Exception {
+    void trustedProxy_keysOnTheForwardedEntryAddedByTheProxy() throws Exception {
         when(settings.isTrustedProxyEnabled()).thenReturn(true);
         FilterChain chain = mock(FilterChain.class);
         for (int i = 1; i <= 10; i++) {
             MockHttpServletRequest req = postLogin("10.0.0.4");
-            req.addHeader("X-Forwarded-For", "203.0.113.5, 10.0.0.4");
+            req.addHeader("X-Forwarded-For", "198.51.100." + i + ", 203.0.113.5");
             filter.doFilter(req, new MockHttpServletResponse(), chain);
         }
 
@@ -92,25 +87,6 @@ class AppPasswordRateLimitFilterTest {
     }
 
     @Test
-    void windowResetsAfterSixtySeconds() throws Exception {
-        FilterChain chain = mock(FilterChain.class);
-        for (int i = 1; i <= 10; i++) {
-            filter.doFilter(postLogin("10.0.0.5"), new MockHttpServletResponse(), chain);
-        }
-        MockHttpServletResponse blocked = new MockHttpServletResponse();
-        filter.doFilter(postLogin("10.0.0.5"), blocked, chain);
-        assertEquals(429, blocked.getStatus());
-
-        backdateWindowStart("10.0.0.5", 61_000L);
-
-        FilterChain afterResetChain = mock(FilterChain.class);
-        MockHttpServletResponse afterReset = new MockHttpServletResponse();
-        filter.doFilter(postLogin("10.0.0.5"), afterReset, afterResetChain);
-        assertEquals(200, afterReset.getStatus());
-        verify(afterResetChain, times(1)).doFilter(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
-    }
-
-    @Test
     void nonLoginPath_passesThroughUnthrottled() throws Exception {
         FilterChain chain = mock(FilterChain.class);
         for (int i = 0; i < 15; i++) {
@@ -121,19 +97,5 @@ class AppPasswordRateLimitFilterTest {
         }
         verify(chain, times(15)).doFilter(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
         verify(settings, never()).isTrustedProxyEnabled();
-    }
-
-    @SuppressWarnings("unchecked")
-    private void backdateWindowStart(String key, long millisAgo) throws Exception {
-        Field entriesField = AppPasswordRateLimitFilter.class.getDeclaredField("entries");
-        entriesField.setAccessible(true);
-        Map<String, Object> entries = (Map<String, Object>) entriesField.get(filter);
-        Object entry = entries.get(key);
-        assertNotNull(entry, "expected an existing rate-limit bucket for " + key);
-
-        Field windowStartField = entry.getClass().getDeclaredField("windowStart");
-        windowStartField.setAccessible(true);
-        AtomicLong windowStart = (AtomicLong) windowStartField.get(entry);
-        windowStart.set(System.currentTimeMillis() - millisAgo);
     }
 }

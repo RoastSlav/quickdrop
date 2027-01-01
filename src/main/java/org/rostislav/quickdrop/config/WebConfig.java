@@ -32,8 +32,8 @@ import java.util.concurrent.TimeUnit;
  *       on the {@code /file/**} routes. {@code /file/history/*} is excluded from both
  *       this and {@code AdminPasswordInterceptor}, gated instead by
  *       {@code FileViewController#viewFileHistory}'s own file-session-or-admin check.</li>
- *   <li>{@link RateLimitInterceptor} — sliding-window request limiting on
- *       password/login endpoints, share-token routes ({@code /share/**} and the
+ *   <li>{@link RateLimitInterceptor} — per-minute request limiting on
+ *       password/login endpoints, share-link creation for encrypted uploads, share-token routes ({@code /share/**} and the
  *       {@code /api/file/download/**} endpoint that streams the bytes), and the
  *       link-shortener's create and resolve routes.</li>
  * </ol>
@@ -80,7 +80,7 @@ public class WebConfig implements WebMvcConfigurer {
 
         registry.addInterceptor(rateLimitInterceptor)
                 .addPathPatterns("/file/password", "/admin/password", "/share/**",
-                        "/api/file/download/**", "/api/link", "/api/link/*/qr.svg", "/api/link/*/qr.png", "/s/**");
+                        "/api/file/download/**", "/api/file/share/**", "/api/link", "/api/link/*/qr.svg", "/api/link/*/qr.png", "/s/**");
     }
 
     /**

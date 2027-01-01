@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.util.Enumeration;
 import java.util.Locale;
 import java.util.Set;
 
@@ -102,15 +103,16 @@ public class FileUtils {
     /**
      * Resolves the real client IP address from the request.
      *
-     * <p>When {@code trustProxyHeaders} is {@code true}, prefers the {@code X-Forwarded-For}
-     * header (first entry) over {@code X-Real-IP}, then falls back to
+     * <p>When {@code trustProxyHeaders} is {@code true}, prefers the last {@code X-Forwarded-For}
+     * entry, which is the one the nearest proxy wrote, over {@code X-Real-IP}. Earlier entries
+     * come from the client. A value that is not an IP address is ignored in favour of
      * {@link jakarta.servlet.http.HttpServletRequest#getRemoteAddr()}. When {@code false},
      * always uses {@code getRemoteAddr()} — a direct client can set either header to
      * whatever it likes, so honoring them unconditionally lets it spoof its logged IP and,
      * worse, defeat any IP-keyed rate limiting by rotating the header per request. Callers
      * should pass {@link org.rostislav.quickdrop.service.ApplicationSettingsService#isTrustedProxyEnabled()},
      * which an admin only enables after confirming a real reverse proxy sits in front of
-     * this instance and strips/overwrites client-supplied values for these headers.
+     * this instance and sets or appends {@code X-Forwarded-For}.
      *
      * @param request           the current HTTP request
      * @param trustProxyHeaders whether to honor {@code X-Forwarded-For}/{@code X-Real-IP}
@@ -120,13 +122,7 @@ public class FileUtils {
         String ipAddress = null;
 
         if (trustProxyHeaders) {
-            String forwardedFor = request.getHeader("X-Forwarded-For");
-            String realIp = request.getHeader("X-Real-IP");
-            if (forwardedFor != null && !forwardedFor.isEmpty()) {
-                ipAddress = forwardedFor.split(",")[0].trim();
-            } else if (realIp != null && !realIp.isEmpty()) {
-                ipAddress = realIp;
-            }
+            ipAddress = forwardedClientAddress(request);
         }
         if (ipAddress == null) {
             ipAddress = request.getRemoteAddr();
@@ -134,6 +130,18 @@ public class FileUtils {
 
         String userAgent = request.getHeader(HttpHeaders.USER_AGENT);
         return new RequesterInfo(ipAddress, userAgent);
+    }
+
+    private static String forwardedClientAddress(HttpServletRequest request) {
+        // A proxy may append its entry as an additional header line rather than extend the first.
+        String forwardedFor = null;
+        for (Enumeration<String> lines = request.getHeaders("X-Forwarded-For"); lines.hasMoreElements(); ) {
+            forwardedFor = lines.nextElement();
+        }
+        if (forwardedFor == null || forwardedFor.isEmpty()) {
+            return ClientAddresses.parse(request.getHeader("X-Real-IP"));
+        }
+        return ClientAddresses.parse(forwardedFor.substring(forwardedFor.lastIndexOf(',') + 1));
     }
 
     /** Formats bytes with two decimals, e.g. {@code "1.50 MB"}. */
@@ -252,13 +260,13 @@ public class FileUtils {
         return CSV_TSV_EXTENSIONS.stream().anyMatch(lower::endsWith);
     }
 
-    /** SVG returns {@code image/png} (rasterized on preview), not {@code image/svg+xml}. */
+    /** SVG is served as uploaded: rasterizing it here lets nested {@code <use>} elements exhaust the heap. */
     public static String guessContentType(String fileName, boolean isImage, boolean isText, boolean isPdf) {
         if (isImage) {
             if (fileName.toLowerCase().endsWith(".webp")) return "image/webp";
             if (fileName.toLowerCase().endsWith(".gif")) return "image/gif";
             if (fileName.toLowerCase().endsWith(".png")) return "image/png";
-            if (fileName.toLowerCase().endsWith(".svg")) return "image/png";
+            if (fileName.toLowerCase().endsWith(".svg")) return "image/svg+xml";
             return "image/jpeg";
         }
         if (isPdf) {

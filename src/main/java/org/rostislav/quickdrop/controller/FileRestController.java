@@ -331,7 +331,7 @@ public class FileRestController {
             numberOfDownloads = null;
         }
         Upload fileEntity = fileQueryService.getFile(uuid).orElse(null);
-        if (fileEntity == null) {
+        if (fileEntity == null || fileEntity.deleted) {
             return ResponseEntity.badRequest().body(Map.of(MESSAGE_KEY, "File not found."));
         }
 

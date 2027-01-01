@@ -182,6 +182,40 @@ class FileUtilsTest {
         assertEquals("https://internal-host/file/abc-123", link);
     }
 
+    private static String clientIp(boolean trustProxy, String... headers) {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setRemoteAddr("10.0.0.1");
+        for (int i = 0; i < headers.length; i += 2) {
+            request.addHeader(headers[i], headers[i + 1]);
+        }
+        return FileUtils.getRequesterInfo(request, trustProxy).ipAddress();
+    }
+
+    @Test
+    void clientIpIsTheForwardedEntryAddedByTheProxy() {
+        assertEquals("203.0.113.9", clientIp(true, "X-Forwarded-For", "6.6.6.6, 203.0.113.9"));
+        assertEquals("203.0.113.9", clientIp(true, "X-Forwarded-For", "6.6.6.6", "X-Forwarded-For", "203.0.113.9"));
+        assertEquals("2001:db8::7", clientIp(true, "X-Forwarded-For", "6.6.6.6, 2001:db8::7"));
+        assertEquals("203.0.113.9", clientIp(true, "X-Real-IP", " 203.0.113.9 "));
+    }
+
+    @Test
+    void clientIpDropsAPortFromTheForwardedEntry() {
+        assertEquals("203.0.113.9", clientIp(true, "X-Forwarded-For", "203.0.113.9:51234"));
+        assertEquals("2001:db8::7", clientIp(true, "X-Forwarded-For", "[2001:db8::7]:51234"));
+        assertEquals("2001:db8::7", clientIp(true, "X-Forwarded-For", "[2001:db8::7]"));
+    }
+
+    @Test
+    void clientIpFallsBackToThePeerWhenTheHeaderIsNotAnAddress() {
+        for (String value : new String[]{"unknown", "attacker.example", "999.1.1.1", "1.2.3", "1::2::3",
+                "fe80::1%eth0", "1".repeat(4000), "6.6.6.6, not-an-ip", "6.6.6.6,"}) {
+            assertEquals("10.0.0.1", clientIp(true, "X-Forwarded-For", value), value);
+        }
+        assertEquals("10.0.0.1", clientIp(true, "X-Real-IP", "a".repeat(4000)));
+        assertEquals("10.0.0.1", clientIp(false, "X-Forwarded-For", "203.0.113.9"));
+    }
+
     @Test
     void clampPageNeverGoesNegative() {
         assertEquals(0, FileUtils.clampPage(-5));

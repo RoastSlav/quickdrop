@@ -95,8 +95,8 @@ public class SessionService implements HttpSessionListener {
     public void sessionDestroyed(HttpSessionEvent se) {
         HttpSession session = se.getSession();
         Object adminToken = session.getAttribute(ADMIN_SESSION_TOKEN_ATTR);
-        if (adminToken != null) {
-            adminSessionTokens.remove(adminToken.toString());
+        // A token revoked by a password change is already gone, so its session did not just expire.
+        if (adminToken != null && adminSessionTokens.remove(adminToken.toString())) {
             String at = adminToken.toString();
             logger.info("Session destroyed, admin session token invalidated (id: {}...)", at.length() > 8 ? at.substring(0, 8) : "***");
             String ip = (String) session.getAttribute("admin-ip");
@@ -155,6 +155,36 @@ public class SessionService implements HttpSessionListener {
             String t = token.toString();
             logger.info("Admin session token invalidated (id: {}...)", t.length() > 8 ? t.substring(0, 8) : "***");
         }
+    }
+
+    /** Revokes every admin token except the one held by this request's session. */
+    public void revokeOtherAdminTokens(HttpServletRequest request) {
+        HttpSession session = request.getSession(false);
+        Object current = session == null ? null : session.getAttribute(ADMIN_SESSION_TOKEN_ATTR);
+        adminSessionTokens.removeIf(token -> !token.equals(current));
+    }
+
+    /**
+     * Applies a changed upload password: the file session held by this request takes the new
+     * password, and every other file session for the upload is dropped.
+     */
+    public void changeFileSessionPassword(HttpServletRequest request, String fileUuid, String password) {
+        HttpSession session = request.getSession(false);
+        Object current = session == null ? null : session.getAttribute(FILE_SESSION_TOKEN_ATTR);
+        synchronized (fileSessions) {
+            fileSessions.entrySet().removeIf(entry -> entry.getValue().getFileUuid().equals(fileUuid)
+                    && !entry.getKey().equals(current));
+            if (current != null) {
+                fileSessions.computeIfPresent(current.toString(), (token, fileSession) ->
+                        fileSession.getFileUuid().equals(fileUuid) ? new FileSession(password, fileUuid) : fileSession);
+            }
+        }
+    }
+
+    /** Call before storing a credential, so an id planted before login is never authenticated. */
+    public static void rotateSessionId(HttpServletRequest request) {
+        request.getSession();
+        request.changeSessionId();
     }
 
     public boolean validateFileSessionToken(String sessionToken, String uuid) {
